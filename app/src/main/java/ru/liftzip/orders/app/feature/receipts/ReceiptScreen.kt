@@ -220,12 +220,15 @@ private fun ReceiptThumbnail(repository: OrdersRepository, imageId: UUID?) {
     }
 }
 
-private fun ReceiptProgress.quantityText(): String = when {
-    complete && ordered != null -> "Получено ${ordered.formatDecimal()} шт."
-    complete -> received?.let { "Получено ${it.formatDecimal()} шт." } ?: "Позиция получена"
-    ordered != null -> "Осталось ${remaining!!.formatDecimal()} из ${ordered.formatDecimal()} шт."
-    (received?.signum() ?: 0) > 0 -> "Получено ${received!!.formatDecimal()} шт."
-    else -> "Количество не указано"
+private fun ReceiptProgress.quantityText(): String {
+    val total = ordered
+    return when {
+        complete && total != null -> "Получено ${total.formatDecimal()} шт."
+        complete -> received?.let { "Получено ${it.formatDecimal()} шт." } ?: "Позиция получена"
+        total != null -> "Осталось ${remaining!!.formatDecimal()} из ${total.formatDecimal()} шт."
+        (received?.signum() ?: 0) > 0 -> "Получено ${received!!.formatDecimal()} шт."
+        else -> "Количество не указано"
+    }
 }
 
 @Composable
