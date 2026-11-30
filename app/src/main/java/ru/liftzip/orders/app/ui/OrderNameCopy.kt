@@ -1,6 +1,5 @@
 package ru.liftzip.orders.app.ui
 
-import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -26,9 +25,7 @@ internal fun rememberCopyOrderName(name: String): () -> Unit {
         {
             if (name.isNotBlank()) {
                 clipboard.setText(AnnotatedString(name))
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    Toast.makeText(context, "Название заказа скопировано", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(context, "Название заказа скопировано", Toast.LENGTH_SHORT).show()
             }
         }
     }

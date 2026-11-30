@@ -7,6 +7,8 @@ import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.accessibility.AccessibilityEvent
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
@@ -148,8 +151,16 @@ class GroupDetailScreenTest {
         showOrder = true
         showScreen(1f)
         seedClipboard("Предыдущий текст")
-        compose.onNodeWithText(longTitle).assertIsNotEnabled()
-            .performTouchInput { longClick(center) }
+        val nameField = compose.onNodeWithText(longTitle).assertIsNotEnabled()
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeAndWaitForEvent(
+            { nameField.performTouchInput { longClick(center) } },
+            { event ->
+                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                    event.className?.toString() == Toast::class.java.name &&
+                    event.text.any { it.toString() == "Название заказа скопировано" }
+            },
+            10_000,
+        ).recycle()
         assertEquals(longTitle, clipboardText())
     }
 
