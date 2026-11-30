@@ -111,6 +111,25 @@ interface OrdersDao {
     @Query("SELECT * FROM order_lines WHERE orderId = :orderId ORDER BY createdAt, id")
     suspend fun getOrderLines(orderId: String): List<OrderLineEntity>
 
+    @Query("SELECT * FROM order_lines WHERE id = :id")
+    suspend fun getOrderLine(id: String): OrderLineEntity?
+
+    @Query("""
+        SELECT l.id, l.orderId, o.number AS orderNumber, o.counterparty AS orderTitle,
+            g.number AS groupNumber, l.productNameSnapshot AS name, l.articleSnapshot AS article,
+            l.quantity AS orderedQuantity, l.receivedQuantity, l.receiptComplete,
+            (SELECT i.id FROM order_line_images i WHERE i.lineId = l.id ORDER BY i.position, i.id LIMIT 1) AS imageId
+        FROM order_lines l
+        JOIN orders o ON o.id = l.orderId
+        JOIN settlement_groups g ON g.id = o.groupId
+        WHERE g.state != 'FORMING' AND (:orderId IS NULL OR o.id = :orderId)
+        ORDER BY o.date DESC, o.number DESC, l.createdAt, l.id
+    """)
+    fun observeReceiptPositions(orderId: String?): Flow<List<ReceiptPositionRow>>
+
+    @Query("SELECT jpeg FROM order_line_images WHERE id = :id")
+    suspend fun receiptImage(id: String): ByteArray?
+
     @Query("SELECT * FROM cost_entries WHERE (ownerType = 'ORDER' AND ownerId = :orderId) OR (ownerType = 'LINE' AND ownerId IN (SELECT id FROM order_lines WHERE orderId = :orderId))")
     suspend fun getOrderCosts(orderId: String): List<CostEntryEntity>
 
@@ -206,3 +225,17 @@ interface OrdersDao {
 }
 
 data class OrderSearchLine(val id: String, val orderId: String, val productNameSnapshot: String, val articleSnapshot: String?)
+
+data class ReceiptPositionRow(
+    val id: String,
+    val orderId: String,
+    val orderNumber: Long,
+    val orderTitle: String,
+    val groupNumber: Long,
+    val name: String,
+    val article: String?,
+    val orderedQuantity: String?,
+    val receivedQuantity: String?,
+    val receiptComplete: Boolean,
+    val imageId: String?,
+)

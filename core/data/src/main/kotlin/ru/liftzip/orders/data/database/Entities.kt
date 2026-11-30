@@ -110,6 +110,8 @@ data class OrderLineEntity(
     val temporaryProductUrl: String? = null,
     val actualWeight: String? = null,
     val comment: String? = null,
+    @ColumnInfo(defaultValue = "'0'") val receivedQuantity: String? = "0",
+    @ColumnInfo(defaultValue = "0") val receiptComplete: Boolean = false,
 )
 
 @Serializable

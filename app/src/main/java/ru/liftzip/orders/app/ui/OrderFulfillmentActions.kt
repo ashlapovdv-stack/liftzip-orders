@@ -4,10 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowRightAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.CurrencyRuble
 import androidx.compose.material.icons.outlined.Inventory2
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import ru.liftzip.orders.domain.model.OrderAction
 import ru.liftzip.orders.domain.model.OrderFulfillment
 import ru.liftzip.orders.domain.model.OrderStage
+import ru.liftzip.orders.domain.model.ReceiptState
 
 internal data class GroupStageHighlight(
     val action: OrderAction,
@@ -73,6 +76,7 @@ internal fun OrderFulfillmentActions(
     mailDraftCreated: Boolean? = null,
     captionStyle: TextStyle = MaterialTheme.typography.labelSmall,
     groupHighlight: GroupStageHighlight? = null,
+    receiptState: ReceiptState = if (progress.received) ReceiptState.COMPLETE else ReceiptState.NONE,
     onAction: ((OrderAction, Boolean) -> Unit)? = null,
 ) {
     val green = Color(0xFF17784B)
@@ -90,31 +94,39 @@ internal fun OrderFulfillmentActions(
                 OrderAction.RECEIVED -> "Товар получен"
             }
             val tag = "order-${orderNumber ?: "new"}-$step"
-            val interaction = if (onAction != null) Modifier.toggleable(
-                value = checked, enabled = enabled, role = Role.Checkbox,
-                onValueChange = { onAction(step, it) },
-            ) else Modifier.semantics {
+            val partial = step == OrderAction.RECEIVED && receiptState == ReceiptState.PARTIAL
+            val toggleState = if (partial) ToggleableState.Indeterminate else ToggleableState(checked)
+            val interaction = if (onAction != null) {
+                if (step == OrderAction.RECEIVED) Modifier.triStateToggleable(
+                    state = toggleState, enabled = enabled, role = Role.Checkbox,
+                    onClick = { onAction(step, !checked) },
+                ) else Modifier.toggleable(
+                    value = checked, enabled = enabled, role = Role.Checkbox,
+                    onValueChange = { onAction(step, it) },
+                )
+            } else Modifier.semantics {
                 role = Role.Checkbox
-                toggleableState = ToggleableState(checked)
+                toggleableState = toggleState
             }
             val highlight = groupHighlight?.takeIf { it.action == step }
-            val checkColor = highlight?.foreground ?: if (twoRows) Color(0xFF76817F) else green
+            val checkColor = if (partial) Color(0xFF9C650B) else highlight?.foreground ?: if (twoRows) Color(0xFF76817F) else green
             val cell = layout.then(interaction)
                 .alpha(if (onAction != null && !enabled) 0.45f else 1f)
-                .background(highlight?.background ?: Color.Transparent)
+                .background(if (partial) Color(0xFFFFEDBE) else highlight?.background ?: Color.Transparent)
                 .testTag(tag)
                 .semantics {
                     contentDescription = "${orderNumber?.let { "Заказ №$it" } ?: "Новый заказ"}: $description"
-                    if (highlight != null && !checked) stateDescription = "Следующий этап, не отмечено"
+                    if (partial) stateDescription = "Получено частично"
+                    else if (highlight != null && !checked) stateDescription = "Следующий этап, не отмечено"
                 }
             val square: @Composable () -> Unit = {
                 val size = if (compact) 12.dp else if (twoRows) 14.dp else 16.dp
                 Box(Modifier.size(size)
                     .then(if (twoRows) Modifier else Modifier.testTag("$tag-square"))
-                    .background(if (checked) checkColor else Color.Transparent, RoundedCornerShape(3.dp))
-                    .border(1.dp, if (checked) checkColor else Color(0xFF9AA3AD), RoundedCornerShape(3.dp)),
+                    .background(if (checked || partial) checkColor else Color.Transparent, RoundedCornerShape(3.dp))
+                    .border(1.dp, if (checked || partial) checkColor else Color(0xFF9AA3AD), RoundedCornerShape(3.dp)),
                     contentAlignment = Alignment.Center) {
-                    if (checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(size - 2.dp))
+                    if (checked || partial) Icon(if (partial) Icons.Default.Remove else Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(size - 2.dp))
                 }
             }
             if (compact) {
@@ -132,14 +144,14 @@ internal fun OrderFulfillmentActions(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             square()
-                            if (highlight != null) GroupActionIcon(step, highlight.foreground)
+                            if (highlight != null) GroupActionIcon(step, if (partial) checkColor else highlight.foreground)
                         }
                     } else {
                         square()
                     }
                     Text(label, Modifier.fillMaxWidth().padding(top = 3.dp).testTag("$tag-caption"),
                         style = captionStyle, textAlign = TextAlign.Center,
-                        color = highlight?.foreground ?: if (twoRows) Color(0xFF4B5756) else Color.Unspecified)
+                        color = if (partial) checkColor else highlight?.foreground ?: if (twoRows) Color(0xFF4B5756) else Color.Unspecified)
                 }
             }
     }

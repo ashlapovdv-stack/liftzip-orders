@@ -1,0 +1,382 @@
+package ru.liftzip.orders.app.feature.receipts
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.liftzip.orders.app.ui.EmptyState
+import ru.liftzip.orders.app.ui.formatDecimal
+import ru.liftzip.orders.app.ui.parseDecimal
+import ru.liftzip.orders.app.ui.rememberLoaded
+import ru.liftzip.orders.domain.model.DomainValidationException
+import ru.liftzip.orders.domain.model.OrderAction
+import ru.liftzip.orders.domain.model.ReceiptPosition
+import ru.liftzip.orders.domain.model.ReceiptProgress
+import ru.liftzip.orders.domain.model.ReceiptState
+import ru.liftzip.orders.domain.repository.OrdersRepository
+import java.util.UUID
+
+private val PartialBackground = Color(0xFFFFEDBE)
+private val PartialForeground = Color(0xFF79510A)
+private val ReceivedBackground = Color(0xFFD9F0E3)
+private val ReceivedForeground = Color(0xFF17613B)
+
+private class ReceiptViewModel(
+    private val repository: OrdersRepository,
+    orderId: UUID? = null,
+) : ViewModel() {
+    val positions = repository.observeReceiptPositions(orderId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null as List<ReceiptPosition>?)
+    private val _busy = MutableStateFlow(false)
+    val busy = _busy.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
+
+    fun setReceipt(position: ReceiptPosition, target: ReceiptProgress) = change {
+        repository.setLineReceipt(position.id, position.progress, target)
+    }
+
+    fun setAll(orderId: UUID, complete: Boolean, onSaved: () -> Unit) = change {
+        repository.setOrderAction(orderId, OrderAction.RECEIVED, complete)
+        onSaved()
+    }
+
+    fun clearError() { _error.value = null }
+
+    private fun change(operation: suspend () -> Unit) {
+        if (_busy.value) return
+        _busy.value = true
+        _error.value = null
+        viewModelScope.launch {
+            try {
+                operation()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _error.value = error.message ?: "Не удалось сохранить приёмку"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit) {
+    val model = viewModel<ReceiptViewModel>(factory = viewModelFactory { initializer { ReceiptViewModel(repository) } })
+    val positions by model.positions.collectAsState()
+    val busy by model.busy.collectAsState()
+    val error by model.error.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
+    val filtered = remember(positions, query, showAll) {
+        val needle = query.trim().lowercase()
+        positions.orEmpty().filter { position ->
+            (showAll || !position.progress.complete) &&
+                listOf(position.name, position.article.orEmpty(), position.orderTitle, position.orderNumber.toString())
+                    .any { it.lowercase().contains(needle) }
+        }
+    }
+    val focusManager = LocalFocusManager.current
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        OutlinedTextField(
+            query, { query = it }, modifier = Modifier.fillMaxWidth().testTag("receipt-search"),
+            placeholder = { Text("Товар, артикул, заказ") },
+            leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
+            trailingIcon = if (query.isNotEmpty()) ({
+                IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Очистить поиск") }
+            }) else null,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            shape = RoundedCornerShape(12.dp),
+            textStyle = MaterialTheme.typography.bodyMedium,
+        )
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !showAll, onClick = { showAll = false }, label = { Text("Ожидаются") })
+            FilterChip(selected = showAll, onClick = { showAll = true }, label = { Text("Все") })
+        }
+        if (positions == null) Text("Загрузка…", Modifier.padding(8.dp))
+        else if (filtered.isEmpty()) EmptyState(if (query.isBlank() && !showAll) "Нет ожидаемых товаров" else "Товары не найдены")
+        else LazyColumn(
+            Modifier.fillMaxWidth().weight(1f).testTag("receipt-list"),
+            contentPadding = PaddingValues(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            items(filtered, key = { it.id }) { position ->
+                ReceiptTile(repository, position, enabled = !busy,
+                    onOpen = { onOpenOrder(position.orderId) }, onReceive = { accepting = position })
+            }
+        }
+    }
+    accepting?.let { position ->
+        ReceiptQuantityDialog(position.name, position.progress, onDismiss = { accepting = null }) { target ->
+            model.setReceipt(position, target)
+            accepting = null
+        }
+    }
+    error?.let { ReceiptError(it, model::clearError) }
+}
+
+@Composable
+private fun ReceiptTile(
+    repository: OrdersRepository,
+    position: ReceiptPosition,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onReceive: () -> Unit,
+) {
+    val progress = position.progress
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().testTag("receipt-position-${position.id}").clickable(onClick = onOpen),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ReceiptThumbnail(repository, position.imageId)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(position.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                position.article?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("Заказ №${position.orderNumber}", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(progress.quantityText(), style = MaterialTheme.typography.bodySmall,
+                    color = progress.foreground(), fontWeight = FontWeight.Medium)
+            }
+            FilledTonalButton(onClick = onReceive, enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("receive-${position.id}")) {
+                Text(if (progress.complete) "Исправить" else "Принять", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReceiptThumbnail(repository: OrdersRepository, imageId: UUID?) {
+    val bitmap by rememberLoaded<ImageBitmap?>(null, imageId) {
+        withContext(Dispatchers.IO) {
+            val bytes = imageId?.let { repository.receiptImage(it) } ?: return@withContext null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            val sample = generateSequence(1) { it * 2 }.first { maxOf(bounds.outWidth, bounds.outHeight) / it <= 256 }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        }
+    }
+    Surface(Modifier.size(62.dp), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Box(contentAlignment = Alignment.Center) {
+            val image = bitmap
+            if (image != null) Image(image, "Фото товара", Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Fit)
+            else Icon(Icons.Default.Image, "Нет фото", Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private fun ReceiptProgress.quantityText(): String = when {
+    complete && ordered != null -> "Получено ${ordered.formatDecimal()} шт."
+    complete -> received?.let { "Получено ${it.formatDecimal()} шт." } ?: "Позиция получена"
+    ordered != null -> "Осталось ${remaining!!.formatDecimal()} из ${ordered.formatDecimal()} шт."
+    (received?.signum() ?: 0) > 0 -> "Получено ${received!!.formatDecimal()} шт."
+    else -> "Количество не указано"
+}
+
+@Composable
+private fun ReceiptProgress.foreground() = when (state) {
+    ReceiptState.COMPLETE -> ReceivedForeground
+    ReceiptState.PARTIAL -> PartialForeground
+    ReceiptState.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+internal fun LineReceiptMark(progress: ReceiptProgress, enabled: Boolean, onClick: () -> Unit) {
+    val state = when (progress.state) {
+        ReceiptState.NONE -> ToggleableState.Off
+        ReceiptState.PARTIAL -> ToggleableState.Indeterminate
+        ReceiptState.COMPLETE -> ToggleableState.On
+    }
+    val background = when (progress.state) {
+        ReceiptState.NONE -> MaterialTheme.colorScheme.surfaceVariant
+        ReceiptState.PARTIAL -> PartialBackground
+        ReceiptState.COMPLETE -> ReceivedBackground
+    }
+    val color = progress.foreground()
+    Surface(shape = RoundedCornerShape(8.dp), color = background) {
+        Row(Modifier.testTag("line-receipt-mark")
+            .triStateToggleable(state, enabled = enabled, role = Role.Checkbox, onClick = onClick)
+            .semantics { stateDescription = when (progress.state) {
+                ReceiptState.NONE -> "Ожидается"
+                ReceiptState.PARTIAL -> "Получено частично"
+                ReceiptState.COMPLETE -> "Получено полностью"
+            } }.heightIn(min = 38.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val icon = if (progress.complete) Icons.Default.Check else Icons.Default.Remove
+            if (progress.state == ReceiptState.NONE) {
+                androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+                    drawRoundRect(color, size = size, cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()))
+                }
+            } else Icon(icon, null, Modifier.size(16.dp), tint = color)
+            val received = progress.received?.formatDecimal() ?: "—"
+            val ordered = progress.ordered?.formatDecimal() ?: "?"
+            Text("Получено $received / $ordered", color = color, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+internal fun ReceiptQuantityDialog(
+    name: String,
+    progress: ReceiptProgress,
+    onDismiss: () -> Unit,
+    onApply: (ReceiptProgress) -> Unit,
+) {
+    var correcting by rememberSaveable { mutableStateOf(progress.complete || progress.received == null) }
+    var value by rememberSaveable { mutableStateOf(if (correcting) progress.received?.formatDecimal().orEmpty() else progress.remaining?.formatDecimal().orEmpty()) }
+    var completeUnknown by rememberSaveable { mutableStateOf(progress.complete) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (correcting) "Исправить приёмку" else "Приёмка товара") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                Text("Заказано ${progress.ordered?.formatDecimal() ?: "—"} · Получено ${progress.received?.formatDecimal() ?: "—"}",
+                    style = MaterialTheme.typography.bodySmall)
+                progress.remaining?.let { Text("Осталось ${it.formatDecimal()} шт.", color = progress.foreground(), style = MaterialTheme.typography.titleSmall) }
+                OutlinedTextField(value, { value = it; error = null },
+                    label = { Text(if (correcting) "Всего получено" else "Пришло сейчас") },
+                    singleLine = true, isError = error != null,
+                    supportingText = if (error != null) ({ Text(error.orEmpty()) }) else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth().testTag("receipt-quantity"))
+                if (progress.ordered == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = completeUnknown, onCheckedChange = { completeUnknown = it })
+                    Text("Вся позиция получена", Modifier.clickable { completeUnknown = !completeUnknown })
+                }
+                if (!progress.complete && progress.received?.signum() == 1) TextButton(onClick = {
+                    correcting = !correcting
+                    value = (if (correcting) progress.received else progress.remaining)?.formatDecimal().orEmpty()
+                    error = null
+                }) { Text(if (correcting) "Указать новый приход" else "Исправить полученное") }
+            }
+        },
+        confirmButton = {
+            TextButton(modifier = Modifier.testTag("receipt-quantity-confirm"), onClick = {
+                try {
+                    val amount = value.parseDecimal()
+                    val target = if (correcting) {
+                        if (amount == null && !(value.isBlank() && progress.ordered == null && completeUnknown)) {
+                            throw DomainValidationException("Укажите количество")
+                        }
+                        progress.withReceived(amount, completeUnknown)
+                    } else progress.receive(amount ?: throw DomainValidationException("Укажите количество"), completeUnknown)
+                    onApply(target)
+                } catch (exception: DomainValidationException) {
+                    error = exception.message
+                }
+            }) { Text(if (correcting) "Сохранить" else "Принять") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+internal fun OrderReceiptDialog(repository: OrdersRepository, orderId: UUID, alreadyReceived: Boolean, onDismiss: () -> Unit) {
+    val model = viewModel<ReceiptViewModel>(key = "order-receipt-$orderId",
+        factory = viewModelFactory { initializer { ReceiptViewModel(repository, orderId) } })
+    val positions by model.positions.collectAsState()
+    val busy by model.busy.collectAsState()
+    val error by model.error.collectAsState()
+    var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+    val current = positions
+    val complete = current?.let { if (it.isEmpty()) alreadyReceived else it.all { position -> position.progress.complete } } ?: alreadyReceived
+    AlertDialog(onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Получение заказа") },
+        text = {
+            when {
+                current == null -> Text("Загрузка…")
+                current.isEmpty() -> Text("В заказе нет позиций. Можно изменить общую отметку получения.")
+                else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(current, key = { it.id }) { position ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(position.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            LineReceiptMark(position.progress, !busy) { accepting = position }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && current != null, onClick = {
+                if (complete) confirmReset = true else model.setAll(orderId, true, onDismiss)
+            }) { Text(if (complete) "Снять отметки" else "Получено всё") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Закрыть") } },
+    )
+    accepting?.let { position -> ReceiptQuantityDialog(position.name, position.progress, onDismiss = { accepting = null }) { target ->
+        model.setReceipt(position, target)
+        accepting = null
+    } }
+    if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
+        title = { Text("Снять отметки получения?") },
+        text = { Text("Полученное количество каждой позиции заказа станет нулевым.") },
+        confirmButton = { TextButton(enabled = !busy, onClick = { confirmReset = false; model.setAll(orderId, false, onDismiss) }) { Text("Сбросить") } },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Отмена") } })
+    error?.let { ReceiptError(it, model::clearError) }
+}
+
+@Composable
+private fun ReceiptError(error: String, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Не удалось сохранить") },
+        text = { Text(error) }, confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } })
+}

@@ -61,6 +61,7 @@ fun OrderLineEntity.toDomain(): OrderLine = OrderLine(
     revision = revision, deliveryWeight = deliveryWeight?.decimal(), deliveryTariff = deliveryTariff?.decimal(),
     deliveryRate = deliveryRate?.decimal(), deliveryPlanDate = deliveryPlanDate?.let(LocalDate::parse), productUrl = productUrl, temporaryProductUrl = temporaryProductUrl, actualWeight = actualWeight?.decimal(),
     comment = comment.orEmpty(),
+    receivedQuantity = receivedQuantity?.decimal(), receiptComplete = receiptComplete,
 )
 
 fun CostEntryEntity.toDomain(): CostEntry = CostEntry(

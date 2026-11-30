@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
@@ -58,10 +59,11 @@ import ru.liftzip.orders.app.feature.orders.OrdersScreen
 import ru.liftzip.orders.app.feature.prices.PricesScreen
 import ru.liftzip.orders.app.feature.prices.ProductDetailScreen
 import ru.liftzip.orders.app.feature.settings.SettingsScreen
+import ru.liftzip.orders.app.feature.receipts.ReceiptScreen
 import java.util.UUID
 
-private val tabTitles = listOf("Заказы", "Группы", "История цен")
-private val tabIcons = listOf(Icons.Default.ShoppingCart, Icons.Default.List, Icons.Default.DateRange)
+private val tabTitles = listOf("Заказы", "Группы", "Приёмка", "История цен")
+private val tabIcons = listOf(Icons.Default.ShoppingCart, Icons.Default.List, Icons.Outlined.Inventory2, Icons.Default.DateRange)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,12 +101,13 @@ fun OrdersApp(container: AppContainer) {
         composable("main") {
             MainScreenScaffold(selectedTab = selectedTab, onSelectTab = { mainModel.selectTab(it) },
                 onSettings = { nav.navigate("settings") }) {
-                when (selectedTab.coerceIn(0, 2)) {
+                when (selectedTab.coerceIn(tabTitles.indices)) {
                     0 -> OrdersScreen(container.repository,
                         onOpenOrder = { nav.navigate("order/$it") },
                         onNewOrder = { nav.navigate("order/new") },
                         onOpenGroup = { nav.navigate("group/$it") })
                     1 -> GroupsScreen(container.repository) { nav.navigate("group/$it") }
+                    2 -> ReceiptScreen(container.repository) { nav.navigate("order/$it") }
                     else -> PricesScreen(container.repository) { nav.navigate("product/$it") }
                 }
             }
@@ -166,7 +169,7 @@ internal fun MainScreenScaffold(
             Surface(color = MaterialTheme.colorScheme.background) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().height(48.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(tabTitles[selectedTab.coerceIn(0, 2)], Modifier.weight(1f).testTag("main-title"),
+                    Text(tabTitles[selectedTab.coerceIn(tabTitles.indices)], Modifier.weight(1f).testTag("main-title"),
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp),
                         fontWeight = FontWeight.Medium)
                     IconButton(onClick = onSettings, modifier = Modifier.size(40.dp)) {

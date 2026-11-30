@@ -57,6 +57,9 @@ def compare(db, version):
         expected.execute('ALTER TABLE order_lines ADD COLUMN comment TEXT')
     if version >= 14:
         expected.execute('ALTER TABLE orders ADD COLUMN paid INTEGER NOT NULL DEFAULT 0')
+    if version >= 15:
+        expected.execute("ALTER TABLE order_lines ADD COLUMN receivedQuantity TEXT DEFAULT '0'")
+        expected.execute("ALTER TABLE order_lines ADD COLUMN receiptComplete INTEGER NOT NULL DEFAULT 0")
     for table in definition['entities'] + ([{'tableName': 'order_line_images'}] if version >= 10 else []):
         name = table['tableName']
         for pragma in ('table_info', 'foreign_key_list'):
@@ -117,6 +120,8 @@ for start in range(1, CURRENT):
         db.execute("INSERT INTO order_line_images VALUES('photo','line',0,X'0102')")
     if start >= 13:
         db.execute('ALTER TABLE order_lines ADD COLUMN comment TEXT')
+    if start >= 14:
+        migrate(db, 13)
     for version in range(start, CURRENT):
         migrate(db, version)
         compare(db, version + 1)
@@ -135,6 +140,7 @@ for start in range(1, CURRENT):
         assert db.execute('SELECT quantity,saleUnitPriceMinor FROM order_lines').fetchone() == (None, None)
         assert db.execute('SELECT jpeg FROM order_line_images').fetchone() == (bytes([1, 2]),)
     assert db.execute('SELECT comment FROM order_lines').fetchone() == (None,)
+    assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines').fetchone() == ('0', 0)
     db.close()
     print(f'PASS: {start}->{CURRENT}; schemas, amounts, rates, null/zero, legacy costs and empty action marks preserved')
 
@@ -156,3 +162,23 @@ with sqlite3.connect(':memory:') as db:
         ('AWAITING_PAYMENT',), ('COMPLETED',), ('FORMING',),
     ]
     print('PASS: existing in-progress, completed and forming groups retain their original marks')
+
+with sqlite3.connect(':memory:') as db:
+    create(db, schema(6))
+    for version in range(6, 14):
+        migrate(db, version)
+    db.execute("INSERT INTO settlement_groups VALUES('g',1,'IN_DELIVERY',0,1,1,1,1)")
+    db.execute("INSERT INTO products VALUES('p','Товар',NULL,NULL,NULL,'[]',1,1,1)")
+    db.executemany("""INSERT INTO orders(id,number,date,counterparty,groupId,receivedPaymentMinor,comment,
+        costsConfirmed,calculationState,createdAt,updatedAt,revision,withdrawn,transferred,received,paid)
+        VALUES(?,?,'2026-11-11','Тест','g',500000,'',0,'INCOMPLETE',1,1,1,1,1,?,1)""",
+        [('complete', 1, 1), ('waiting', 2, 0)])
+    db.executemany("""INSERT INTO order_lines(id,orderId,productId,productNameSnapshot,quantity,createdAt,updatedAt,revision)
+        VALUES(?,?,'p','Товар',?,1,1,1)""", [('a','complete','5.25'),('b','complete',None),('c','waiting','2')])
+    db.execute("INSERT INTO order_line_images VALUES('img','a',0,X'0102')")
+    migrate(db, 14)
+    compare(db, CURRENT)
+    assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines ORDER BY id').fetchall() == [('5.25', 1), (None, 1), ('0', 0)]
+    assert db.execute('SELECT receivedPaymentMinor,received,paid FROM orders ORDER BY number').fetchall() == [(500000, 1, 1), (500000, 0, 1)]
+    assert db.execute('SELECT jpeg FROM order_line_images').fetchone() == (bytes([1, 2]),)
+    print('PASS: v14 receipt migration preserves full, unknown and pending quantities and attachments')

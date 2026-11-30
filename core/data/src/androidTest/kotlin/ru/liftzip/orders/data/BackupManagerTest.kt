@@ -124,6 +124,8 @@ class BackupManagerTest {
     @Test fun legacyZipPreservesPhotosAlreadyPresentForMatchingLineIds() = runTest {
         val draft = orderCommand("Архив старого формата")
         val id = repository.saveOrder(draft.copy(lines = draft.lines.map { it.copy(images = listOf(byteArrayOf(7, 8))) }))
+        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), repository.observeOrder(id).first()!!.group.id))
+        OrderAction.entries.forEach { repository.setOrderAction(id, it, true) }
         val current = File.createTempFile("current-orders-", ".zip", context.cacheDir)
         val legacy = File.createTempFile("legacy-orders-", ".zip", context.cacheDir)
         try {
@@ -133,7 +135,7 @@ class BackupManagerTest {
                     .use { Json.decodeFromString(BackupManifest.serializer(), it.readText()) }
                 val payload = source.getInputStream(source.getEntry("data.json")).bufferedReader()
                     .use { Json.parseToJsonElement(it.readText()).jsonObject }
-                val legacyLines = payload.getValue("lines").jsonArray.map { JsonObject(it.jsonObject - "comment") }
+                val legacyLines = payload.getValue("lines").jsonArray.map { JsonObject(it.jsonObject - setOf("comment", "receivedQuantity", "receiptComplete")) }
                 val data = JsonObject(payload + ("lines" to JsonArray(legacyLines))).toString().toByteArray()
                 val checksum = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
                 ZipOutputStream(legacy.outputStream()).use { target ->
@@ -152,6 +154,8 @@ class BackupManagerTest {
             val restored = repository.observeOrder(id).first()!!.lines.single()
             assertEquals("", restored.comment)
             assertTrue(restored.images.single().contentEquals(byteArrayOf(7, 8)))
+            assertTrue(restored.receipt.complete)
+            assertEquals(0, restored.quantity!!.compareTo(restored.receivedQuantity))
         } finally {
             current.delete()
             legacy.delete()
@@ -184,6 +188,24 @@ class BackupManagerTest {
         assertEquals(ru.liftzip.orders.domain.model.GroupState.COMPLETED, restored.group.state)
         assertEquals(0, restored.order.orderRate!!.compareTo(BigDecimal("13.25")))
         assertEquals(0L, restored.order.receivedPayment.minorUnits)
+    }
+
+    @Test fun partialReceiptSurvivesBackupRestore() = runTest {
+        val draft = orderCommand("Частичная поставка")
+        val id = repository.saveOrder(draft.copy(lines = listOf(draft.lines.single().copy(quantity = BigDecimal("5")))))
+        val group = repository.observeOrder(id).first()!!.group
+        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), group.id))
+        val position = repository.observeReceiptPositions(id).first().single()
+        val partial = position.progress.receive(BigDecimal("2"))
+        repository.setLineReceipt(position.id, position.progress, partial)
+        val file = File.createTempFile("receipt-roundtrip-", ".zip", context.cacheDir)
+        try {
+            manager.exportTo(Uri.fromFile(file))
+            repository.setOrderAction(id, OrderAction.RECEIVED, true)
+            manager.importFrom(Uri.fromFile(file))
+            assertTrue(repository.observeReceiptPositions(id).first().single().progress.sameValues(partial))
+            assertFalse(repository.observeOrder(id).first()!!.order.fulfillment.received)
+        } finally { file.delete() }
     }
 
     @Test fun deliveryRoundtripPreservesLedgerAndDoesNotTouchGoods() = runTest {
@@ -252,6 +274,9 @@ class BackupManagerTest {
         // Build 72 allowed these flags. Preserve existing data without allowing new edits.
         val legacy = database.ordersDao().getOrder(id.toString())!!
         database.ordersDao().updateOrder(legacy.copy(withdrawn = true, transferred = true, received = true))
+        database.ordersDao().getOrderLines(legacy.id).forEach { line ->
+            database.ordersDao().updateLine(line.copy(receivedQuantity = line.quantity, receiptComplete = true))
+        }
         val uri = Uri.fromFile(File(context.cacheDir, "forming-flags.zip"))
         manager.exportTo(uri)
         manager.importFrom(uri)

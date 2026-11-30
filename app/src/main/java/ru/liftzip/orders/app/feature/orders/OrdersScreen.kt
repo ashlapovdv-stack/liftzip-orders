@@ -158,7 +158,7 @@ private fun OrderCard(summary: OrderSummary, onClick: () -> Unit, onOpenGroup: (
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) {
                     OrderFulfillmentActions(summary.order.number, summary.order.fulfillment, compact = true,
-                        mailDraftCreated = hasDraft,
+                        mailDraftCreated = hasDraft, receiptState = summary.receiptState,
                         captionStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 12.sp, letterSpacing = 0.sp))
                 }
                 TextButton(onClick = onOpenGroup, modifier = Modifier.height(32.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {

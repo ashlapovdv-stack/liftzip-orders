@@ -133,7 +133,11 @@ data class OrderLine(
     val actualWeight: BigDecimal? = null,
     val images: List<ByteArray> = emptyList(),
     val comment: String = "",
-)
+    val receivedQuantity: BigDecimal? = BigDecimal.ZERO,
+    val receiptComplete: Boolean = false,
+) {
+    val receipt: ReceiptProgress get() = ReceiptProgress(quantity, receivedQuantity, receiptComplete)
+}
 
 data class CatalogPositionSource(
     val line: OrderLine,
@@ -199,6 +203,7 @@ data class OrderSummary(
     val groupState: GroupState,
     val composition: String,
     val calculation: OrderCalculation,
+    val receiptState: ReceiptState = if (order.fulfillment.received) ReceiptState.COMPLETE else ReceiptState.NONE,
 )
 
 data class GroupSummary(

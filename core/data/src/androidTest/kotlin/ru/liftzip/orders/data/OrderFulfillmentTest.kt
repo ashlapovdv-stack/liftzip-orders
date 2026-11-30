@@ -117,6 +117,58 @@ class OrderFulfillmentTest {
             .single { it.group.id == before.group.id }.group.state)
     }
 
+    @Test fun partialReceiptsAcrossOrdersAndCorrectionsDriveFulfillment() = runBlocking {
+        val order = command().let { it.copy(lines = listOf(
+            it.lines.single().copy(quantity = BigDecimal("5"), images = listOf(byteArrayOf(1, 2, 3))),
+            it.lines.single().copy(productName = "Вторая позиция", quantity = BigDecimal("2")),
+        )) }
+        val first = repository.saveOrder(order)
+        val another = repository.saveOrder(command())
+        val initial = repository.observeOrder(first).first()!!
+        val originalLine = initial.lines.first { it.productNameSnapshot == "Товар" }
+        assertTrue(repository.observeReceiptPositions().first().isEmpty())
+        val attempt = runCatching { repository.setLineReceipt(originalLine.id, originalLine.receipt, originalLine.receipt.receive(BigDecimal.ONE)) }
+        assertTrue(attempt.exceptionOrNull() is DomainValidationException)
+        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), initial.group.id))
+        for (id in listOf(first, another)) {
+            for (action in listOf(OrderAction.WITHDRAWN, OrderAction.TRANSFERRED, OrderAction.PAID)) repository.setOrderAction(id, action, true)
+        }
+        val rows = repository.observeReceiptPositions().first()
+        assertEquals(3, rows.size)
+        val row = rows.single { it.id == originalLine.id }
+        assertArrayEquals(byteArrayOf(1, 2, 3), repository.receiptImage(row.imageId!!))
+        val partial = row.progress.receive(BigDecimal("2"))
+        repository.setLineReceipt(row.id, row.progress, partial)
+        val received = repository.observeOrder(first).first()!!
+        assertFalse(received.order.fulfillment.received)
+        assertEquals(GroupState.IN_DELIVERY, received.group.state)
+        assertEquals(ReceiptState.PARTIAL, repository.observeGroup(initial.group.id).first()!!.orders.single { it.order.id == first }.receiptState)
+        assertEquals(0, partial.received!!.compareTo(received.lines.first { it.id == row.id }.receivedQuantity))
+        repository.setLineReceipt(row.id, row.progress, partial)
+        assertEquals(received.order.revision, repository.observeOrder(first).first()!!.order.revision)
+        val stale = runCatching { repository.setLineReceipt(row.id, row.progress, row.progress.receive(BigDecimal.ONE)) }
+        assertTrue(stale.exceptionOrNull() is DomainValidationException)
+        val savedDrafts = order.lines.map { draft ->
+            val line = received.lines.first { it.productNameSnapshot == draft.productName }
+            draft.copy(id = line.id, productId = line.productId)
+        }
+        repository.saveOrder(order.copy(commandId = UUID.randomUUID(), orderId = first, comment = "Уточнение", lines = savedDrafts))
+        assertTrue(repository.observeOrder(first).first()!!.lines.first { it.id == row.id }.receipt.sameValues(partial))
+        repository.setLineReceipt(row.id, partial, partial.receive(BigDecimal("3")))
+        val remainder = repository.observeReceiptPositions(first).first().single { it.id != row.id }
+        assertFalse(repository.observeOrder(first).first()!!.order.fulfillment.received)
+        repository.setLineReceipt(remainder.id, remainder.progress, remainder.progress.receivedAll())
+        assertTrue(repository.observeOrder(first).first()!!.order.fulfillment.received)
+        assertEquals(GroupState.IN_DELIVERY, repository.observeOrder(another).first()!!.group.state)
+        repository.setOrderAction(another, OrderAction.RECEIVED, true)
+        assertEquals(GroupState.COMPLETED, repository.observeOrder(first).first()!!.group.state)
+        val complete = repository.observeReceiptPositions(first).first().single { it.id == row.id }.progress
+        repository.setLineReceipt(row.id, complete, complete.withReceived(BigDecimal.ONE))
+        assertEquals(GroupState.IN_DELIVERY, repository.observeOrder(first).first()!!.group.state)
+        assertFalse(repository.observeOrder(first).first()!!.order.fulfillment.received)
+        assertTrue(repository.observeOrder(another).first()!!.order.fulfillment.received)
+    }
+
     private fun command() = SaveOrderCommand(
         commandId = UUID.randomUUID(), date = LocalDate.parse("2026-11-11"), counterparty = "Тест",
         receivedPayment = BigDecimal("100"), costsConfirmed = false,

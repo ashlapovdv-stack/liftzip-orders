@@ -11,6 +11,8 @@ import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
 import ru.liftzip.orders.domain.model.Product
 import ru.liftzip.orders.domain.model.ProductPriceHistory
+import ru.liftzip.orders.domain.model.ReceiptPosition
+import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.SaveGroupCostsCommand
 import ru.liftzip.orders.domain.model.SaveOrderCommand
 import java.util.UUID
@@ -31,6 +33,9 @@ interface OrdersRepository {
     suspend fun deleteOrder(orderId: UUID)
     suspend fun saveOrder(command: SaveOrderCommand): UUID
     suspend fun setOrderAction(orderId: UUID, action: ru.liftzip.orders.domain.model.OrderAction, checked: Boolean)
+    fun observeReceiptPositions(orderId: UUID? = null): Flow<List<ReceiptPosition>>
+    suspend fun receiptImage(imageId: UUID): ByteArray?
+    suspend fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, desired: ReceiptProgress)
     suspend fun saveGroupCosts(command: SaveGroupCostsCommand)
     suspend fun finishGroup(command: FinishGroupCommand): FinishGroupResult
 }

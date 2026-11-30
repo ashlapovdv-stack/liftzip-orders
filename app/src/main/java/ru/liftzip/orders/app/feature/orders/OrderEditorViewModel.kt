@@ -37,6 +37,7 @@ import ru.liftzip.orders.domain.model.OrderFulfillment
 import ru.liftzip.orders.domain.model.OrderCalculation
 import ru.liftzip.orders.domain.model.OrderLine
 import ru.liftzip.orders.domain.model.OrderLineDraft
+import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.Product
 import ru.liftzip.orders.domain.model.SaveOrderCommand
 import ru.liftzip.orders.domain.repository.OrdersRepository
@@ -90,6 +91,7 @@ data class OrderEditorState(
     val groupNumber: Long? = null,
     val groupState: GroupState = GroupState.FORMING,
     val fulfillment: OrderFulfillment = OrderFulfillment(),
+    val receipts: Map<UUID, ReceiptProgress> = emptyMap(),
     val actionsSaving: Boolean = false,
     val createdAt: Instant? = null,
     val date: LocalDate = LocalDate.now(),
@@ -152,6 +154,7 @@ class OrderEditorViewModel(
                     } else if (_state.value.loaded) {
                         // Live flags, lifecycle and history never replace the editor's draft.
                         _state.update { it.copy(fulfillment = details.order.fulfillment,
+                            receipts = details.lines.associate { line -> line.id to line.receipt },
                             groupId = details.group.id, groupNumber = details.group.number,
                             groupState = details.group.state, history = details.history) }
                     } else {
@@ -160,6 +163,7 @@ class OrderEditorViewModel(
                                 loaded = true, orderId = details.order.id, orderNumber = details.order.number,
                                 groupId = details.group.id, groupNumber = details.group.number, groupState = details.group.state,
                                 fulfillment = details.order.fulfillment,
+                                receipts = details.lines.associate { line -> line.id to line.receipt },
                                 createdAt = details.order.createdAt, date = details.order.date, counterparty = details.order.counterparty,
                                 payment = details.order.receivedPayment.toBigDecimal().toPlainString(),
                                 comment = details.order.comment, costsConfirmed = details.order.costsConfirmed,
@@ -188,14 +192,22 @@ class OrderEditorViewModel(
         }
     }
 
-    fun setAction(action: OrderAction, checked: Boolean) {
+    fun setAction(action: OrderAction, checked: Boolean) = changeFulfillment { id ->
+        repository.setOrderAction(id, action, checked)
+    }
+
+    fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, target: ReceiptProgress) = changeFulfillment {
+        repository.setLineReceipt(lineId, expected, target)
+    }
+
+    private fun changeFulfillment(operation: suspend (UUID) -> Unit) {
         val current = _state.value
         if (!current.loaded || current.groupState == GroupState.FORMING || current.saving || current.actionsSaving) return
         val id = current.orderId ?: return
         _state.update { it.copy(actionsSaving = true, generalError = null) }
         viewModelScope.launch {
             try {
-                repository.setOrderAction(id, action, checked)
+                operation(id)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {

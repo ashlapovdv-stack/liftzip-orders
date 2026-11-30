@@ -53,6 +53,7 @@ import ru.liftzip.orders.domain.model.GroupState
 import ru.liftzip.orders.domain.model.GroupSummary
 import ru.liftzip.orders.domain.model.Money
 import ru.liftzip.orders.domain.model.OrderDetails
+import ru.liftzip.orders.domain.model.OrderAction
 import ru.liftzip.orders.domain.model.OrderLineDraft
 import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
@@ -60,9 +61,13 @@ import ru.liftzip.orders.domain.model.PriceEventType
 import ru.liftzip.orders.domain.model.PriceRecordView
 import ru.liftzip.orders.domain.model.Product
 import ru.liftzip.orders.domain.model.ProductPriceHistory
+import ru.liftzip.orders.domain.model.ReceiptPosition
+import ru.liftzip.orders.domain.model.ReceiptProgress
+import ru.liftzip.orders.domain.model.orderReceiptState
 import ru.liftzip.orders.domain.model.SaveGroupCostsCommand
 import ru.liftzip.orders.domain.model.SaveOrderCommand
 import ru.liftzip.orders.domain.repository.OrdersRepository
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -172,9 +177,7 @@ class RoomOrdersRepository(
     override fun observeOrder(orderId: UUID): Flow<OrderDetails?> =
         dao.observeOrder(orderId.toString()).flatMapLatest { order ->
             if (order == null) flowOf(null)
-            else dao.observeGroup(order.groupId).map { group ->
-                if (group == null) null else loadOrderDetails(order, group)
-            }
+            else dao.observeGroup(order.groupId).map { loadOrderDetails(order.id) }
         }.flowOn(Dispatchers.IO)
 
     override fun observeGroups(): Flow<List<GroupSummary>> = combine(
@@ -219,7 +222,8 @@ class RoomOrdersRepository(
                     triples.map { (order, ownLines, ownCosts) ->
                         OrderSummary(order, group.number, GroupState.valueOf(group.state),
                             ownLines.joinToString(", ") { it.productNameSnapshot }.take(160),
-                            OrderCalculator.calculate(order, ownLines, ownCosts))
+                            OrderCalculator.calculate(order, ownLines, ownCosts),
+                            orderReceiptState(order.fulfillment.received, ownLines.map { it.receipt }))
                     },
                     groupCosts,
                 )
@@ -277,9 +281,69 @@ class RoomOrdersRepository(
         }
     }.flowOn(Dispatchers.IO)
 
+    override fun observeReceiptPositions(orderId: UUID?): Flow<List<ReceiptPosition>> =
+        dao.observeReceiptPositions(orderId?.toString()).map { rows ->
+            rows.map { row ->
+                ReceiptPosition(
+                    row.id.uuid(), row.orderId.uuid(), row.orderNumber, row.orderTitle, row.groupNumber,
+                    row.name, row.article,
+                    ReceiptProgress(row.orderedQuantity?.decimal(), row.receivedQuantity?.decimal(), row.receiptComplete),
+                    row.imageId?.uuid(),
+                )
+            }
+        }.flowOn(Dispatchers.IO)
+
+    override suspend fun receiptImage(imageId: UUID): ByteArray? = withContext(Dispatchers.IO) {
+        dao.receiptImage(imageId.toString())
+    }
+
+    override suspend fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, desired: ReceiptProgress) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val line = dao.getOrderLine(lineId.toString()) ?: throw DomainValidationException("Позиция не найдена")
+                val order = dao.getOrder(line.orderId) ?: throw DomainValidationException("Заказ не найден")
+                val group = dao.getGroup(order.groupId) ?: throw DomainValidationException("Группа не найдена")
+                if (group.state == GroupState.FORMING.name) throw DomainValidationException("Сначала завершите формирование группы")
+                val current = line.toDomain().receipt
+                val updated = current.withReceived(desired.received, desired.complete)
+                if (!updated.sameValues(desired)) throw DomainValidationException("Некорректное количество приёмки")
+                if (current.sameValues(updated)) return@withTransaction
+                if (!current.sameValues(expected)) throw DomainValidationException("Количество уже изменилось. Откройте позицию снова")
+                val now = Instant.now()
+                updateLineReceipt(line, updated, now)
+                val complete = dao.getOrderLines(order.id).all { it.receiptComplete }
+                dao.updateOrder(order.copy(received = complete, updatedAt = now.epoch(), revision = order.revision + 1))
+                updateGroupProgress(group, now)
+            }
+        }
+
+    private suspend fun updateLineReceipt(line: OrderLineEntity, progress: ReceiptProgress, now: Instant): Boolean {
+        if (line.toDomain().receipt.sameValues(progress)) return false
+        val updated = line.copy(
+            receivedQuantity = progress.received?.canonical(), receiptComplete = progress.complete,
+            updatedAt = now.epoch(), revision = line.revision + 1,
+        )
+        dao.updateLine(updated)
+        dao.insertChangeEvent(ChangeEventEntity(
+            id = UUID.randomUUID().toString(), entityType = "ORDER", entityId = line.orderId,
+            changeType = "LINE_RECEIPT_UPDATED", eventAt = now.epoch(), localUser = "local",
+            beforeJson = Json.encodeToString(OrderLineEntity.serializer(), line),
+            afterJson = Json.encodeToString(OrderLineEntity.serializer(), updated),
+        ))
+        return true
+    }
+
+    private suspend fun updateGroupProgress(group: SettlementGroupEntity, now: Instant) {
+        if (group.state == GroupState.FORMING.name) return
+        val state = groupProgressState(dao.getGroupOrders(group.id).map { it.toDomain().fulfillment })
+        if (state.name != group.state) dao.updateGroup(group.copy(
+            state = state.name, updatedAt = now.epoch(), revision = group.revision + 1,
+        ))
+    }
+
     override suspend fun setOrderAction(
         orderId: UUID,
-        action: ru.liftzip.orders.domain.model.OrderAction,
+        action: OrderAction,
         checked: Boolean,
     ) = withContext(Dispatchers.IO) {
         database.withTransaction {
@@ -287,19 +351,23 @@ class RoomOrdersRepository(
             val group = dao.getGroup(old.groupId) ?: throw DomainValidationException("Группа не найдена")
             if (group.state == GroupState.FORMING.name) throw DomainValidationException("Сначала завершите формирование группы")
             val progress = old.toDomain().fulfillment.withAction(action, checked)
-            if (progress == old.toDomain().fulfillment) return@withTransaction
             val now = Instant.now()
+            var linesChanged = false
+            if (action == OrderAction.RECEIVED) {
+                for (line in dao.getOrderLines(old.id)) {
+                    val current = line.toDomain().receipt
+                    val target = if (checked) current.receivedAll() else current.withReceived(BigDecimal.ZERO)
+                    if (updateLineReceipt(line, target, now)) linesChanged = true
+                }
+            }
+            if (progress == old.toDomain().fulfillment && !linesChanged) return@withTransaction
             val updated = old.copy(
                 withdrawn = progress.withdrawn, transferred = progress.transferred, received = progress.received,
                 paid = progress.paid,
                 updatedAt = now.epoch(), revision = old.revision + 1,
             )
             dao.updateOrder(updated)
-            val orders = dao.getGroupOrders(group.id)
-            val state = groupProgressState(orders.map { it.toDomain().fulfillment })
-            if (state.name != group.state) dao.updateGroup(group.copy(
-                state = state.name, updatedAt = now.epoch(), revision = group.revision + 1,
-            ))
+            updateGroupProgress(group, now)
             dao.insertChangeEvent(ChangeEventEntity(
                 id = UUID.randomUUID().toString(), entityType = "ORDER", entityId = old.id,
                 changeType = "FULFILLMENT_${action.name}", eventAt = now.epoch(), localUser = "local",
@@ -377,6 +445,11 @@ class RoomOrdersRepository(
             val resolvedLines = command.lines.map { draft ->
                 val product = resolveProduct(draft, now)
                 val old = draft.id?.let { id -> oldLines.firstOrNull { it.id == id.toString() } }
+                val receipt = ReceiptProgress(draft.quantity).let { initial ->
+                    val previous = old?.toDomain()?.receipt ?: return@let initial
+                    if (previous.received == null && previous.complete) initial.receivedAll()
+                    else initial.withReceived(previous.received, previous.complete && draft.quantity == null)
+                }
                 OrderLineEntity(
                     id = old?.id ?: (draft.id ?: UUID.randomUUID()).toString(), orderId = orderId, productId = product.id,
                     productNameSnapshot = draft.productName.trim(), articleSnapshot = draft.article?.trim()?.ifEmpty { null },
@@ -393,6 +466,7 @@ class RoomOrdersRepository(
                     temporaryProductUrl = draft.temporaryProductUrl,
                     actualWeight = draft.actualWeight?.canonical(),
                     comment = draft.comment.ifBlank { null },
+                    receivedQuantity = receipt.received?.canonical(), receiptComplete = receipt.complete,
                 )
             }
             // Сначала удаляем полиморфные расходы, пока исходные позиции ещё доступны.
@@ -414,8 +488,10 @@ class RoomOrdersRepository(
             order = order.copy(
                 calculationState = if (calculation.isComplete) CalculationState.PRELIMINARY.name
                 else CalculationState.INCOMPLETE.name,
+                received = if (resolvedLines.isEmpty()) order.received else resolvedLines.all { it.receiptComplete },
             )
             dao.updateOrder(order)
+            updateGroupProgress(group, now)
             dao.insertChangeEvent(
                 ChangeEventEntity(
                     id = UUID.randomUUID().toString(), entityType = "ORDER", entityId = orderId,
@@ -486,8 +562,10 @@ class RoomOrdersRepository(
         }
     }
 
-    private suspend fun loadOrderDetails(order: OrderEntity, group: SettlementGroupEntity): OrderDetails =
+    private suspend fun loadOrderDetails(orderId: String): OrderDetails? =
         database.withTransaction {
+            val order = dao.getOrder(orderId) ?: return@withTransaction null
+            val group = dao.getGroup(order.groupId) ?: return@withTransaction null
             val lines = dao.getOrderLines(order.id)
             val photos = lines.map { it.id }.chunked(500).flatMap { dao.getImagesForLines(it) }.groupBy { it.lineId }
             OrderDetails(
@@ -507,6 +585,7 @@ class RoomOrdersRepository(
         order = order.toDomain(), groupNumber = group.number, groupState = GroupState.valueOf(group.state),
         composition = lines.joinToString(", ") { it.productNameSnapshot }.take(160),
         calculation = OrderCalculator.calculate(order.toDomain(), lines.map { it.toDomain() }, costs.map { it.toDomain() }),
+        receiptState = orderReceiptState(order.received, lines.map { it.toDomain().receipt }),
     )
 
     private suspend fun createInitialGroupIfNeeded(now: Instant): SettlementGroupEntity {

@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import ru.liftzip.orders.app.feature.receipts.OrderReceiptDialog
 import ru.liftzip.orders.app.ui.GroupDetailViewModel
 import ru.liftzip.orders.app.ui.GroupStageHighlight
 import ru.liftzip.orders.app.ui.OrderFulfillmentActions
@@ -105,6 +106,7 @@ fun GroupDetailScreen(
     val busy by model.busy.collectAsState()
     val message by model.message.collectAsState()
     var confirmFinish by remember { mutableStateOf(false) }
+    var receiptOrder by remember { mutableStateOf<UUID?>(null) }
 
     // Read the snapshot during composition, rather than only inside the lazy item builder.
     val current = details
@@ -132,7 +134,10 @@ fun GroupDetailScreen(
                         Text("${current.orders.count { it.order.fulfillment.isComplete }} / ${current.summary.orderCount} выполнено", style = MaterialTheme.typography.bodySmall)
                     }
                     GroupTotals(current)
-                    GroupOrdersTable(current, busy, onOpenOrder, model::setAction)
+                    GroupOrdersTable(current, busy, onOpenOrder) { id, action, checked ->
+                        if (action == OrderAction.RECEIVED) receiptOrder = id
+                        else model.setAction(id, action, checked)
+                    }
                     if (!current.summary.isComplete) {
                         Text("Расчёт неполный; неизвестные затраты не заменены нулём", color = MaterialTheme.colorScheme.error)
                     }
@@ -155,6 +160,10 @@ fun GroupDetailScreen(
         }
     }
 
+    receiptOrder?.let { id ->
+        val alreadyReceived = current?.orders?.firstOrNull { it.order.id == id }?.order?.fulfillment?.received == true
+        OrderReceiptDialog(repository, id, alreadyReceived, onDismiss = { receiptOrder = null })
+    }
     if (confirmFinish) {
         AlertDialog(
             onDismissRequest = { confirmFinish = false },
@@ -377,7 +386,7 @@ private fun OrderActions(
 ) {
     OrderFulfillmentActions(
         summary.order.number, summary.order.fulfillment, enabled = enabled, twoRows = true,
-        captionStyle = captionStyle, groupHighlight = highlight,
+        captionStyle = captionStyle, groupHighlight = highlight, receiptState = summary.receiptState,
     ) { action, checked ->
         onAction(summary.order.id, action, checked)
     }

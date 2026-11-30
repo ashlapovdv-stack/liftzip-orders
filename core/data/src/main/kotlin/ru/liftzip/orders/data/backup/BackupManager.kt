@@ -257,12 +257,19 @@ class BackupManager(
         if (manifest.schemaVersion !in 2..OrdersDatabase.SCHEMA_VERSION) throw BackupException("Неподдерживаемая версия схемы: ${manifest.schemaVersion}")
         if (!manifest.dataSha256.equals(sha256(data), ignoreCase = true)) throw BackupException("Контрольная сумма данных не совпадает")
         val decoded = json.decodeFromString(BackupPayload.serializer(), data.toString(Charsets.UTF_8))
-        val payload = if (manifest.schemaVersion < 14) {
+        val withPaidFlags = if (manifest.schemaVersion < 14) {
             val formingGroups = decoded.groups.filter { it.state == GroupState.FORMING.name }.mapTo(hashSetOf()) { it.id }
             decoded.copy(orders = decoded.orders.map { order ->
                 order.copy(paid = order.groupId !in formingGroups && order.withdrawn && order.transferred && order.received)
             })
         } else decoded
+        val payload = if (manifest.schemaVersion < 15) {
+            val receivedOrders = withPaidFlags.orders.filter { it.received }.mapTo(hashSetOf()) { it.id }
+            withPaidFlags.copy(lines = withPaidFlags.lines.map { line ->
+                if (line.orderId in receivedOrders) line.copy(receivedQuantity = line.quantity, receiptComplete = true)
+                else line.copy(receivedQuantity = "0", receiptComplete = false)
+            })
+        } else withPaidFlags
         val counts = if (manifest.schemaVersion == 2) payload.counts().filterKeys { it !in setOf("deliveryInvoices", "deliveryPayments") } else payload.counts()
         if (counts != manifest.counts) throw BackupException("Количество записей не совпадает с manifest.json")
         if (manifest.schemaVersion == 2 && (payload.deliveryInvoices.isNotEmpty() || payload.deliveryPayments.isNotEmpty())) throw BackupException("Данные доставки не соответствуют версии архива")
@@ -371,6 +378,7 @@ class BackupManager(
                 orderLines.forEach { line ->
                     if (line.productId !in products) throw BackupException("Позиция ссылается на отсутствующий товар")
                     val domain = line.toDomain()
+                    domain.receipt.validated()
                     if ((domain.quantity?.let { it <= java.math.BigDecimal.ZERO } == true) || (line.saleUnitPriceMinor != null && line.saleUnitPriceMinor < 0)) {
                         throw BackupException("Некорректное количество или цена продажи")
                     }
@@ -387,6 +395,9 @@ class BackupManager(
                                 purchaseRate.compareTo(java.math.BigDecimal.ONE) != 0)
                         ) throw BackupException("Некорректный закупочный расчёт")
                     }
+                }
+                if (orderLines.isNotEmpty() && order.received != orderLines.all { it.receiptComplete }) {
+                    throw BackupException("Отметка получения заказа ${order.number} не соответствует позициям")
                 }
                 val domainLines = orderLines.map { it.toDomain() }
                 val orderCosts = payload.costs.filter {
