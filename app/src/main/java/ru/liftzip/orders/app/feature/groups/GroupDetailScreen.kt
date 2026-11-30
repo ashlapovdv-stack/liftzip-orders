@@ -3,6 +3,8 @@ package ru.liftzip.orders.app.feature.groups
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -75,6 +77,7 @@ import ru.liftzip.orders.app.ui.formatAmount
 import ru.liftzip.orders.app.ui.formatDate
 import ru.liftzip.orders.app.ui.formatDecimal
 import ru.liftzip.orders.app.ui.groupStageHighlight
+import ru.liftzip.orders.app.ui.rememberCopyOrderName
 import ru.liftzip.orders.app.ui.russian
 import ru.liftzip.orders.domain.model.CostEntry
 import ru.liftzip.orders.domain.model.Currency
@@ -320,6 +323,7 @@ private fun fittedTableStyle(values: List<String>, width: Dp, style: TextStyle):
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FinancialRow(
     name: String, income: String, costs: String, profit: String, amountStyles: List<TextStyle>,
@@ -327,12 +331,20 @@ private fun FinancialRow(
     rowColor: Color = Color.White, stageStripe: Color = Color.Transparent,
     onOpen: (() -> Unit)? = null, actions: (@Composable () -> Unit)? = null,
 ) {
+    val titleInteraction = if (onOpen != null) {
+        Modifier.combinedClickable(
+            onClick = onOpen,
+            onClickLabel = "Открыть заказ",
+            onLongClick = rememberCopyOrderName(name),
+            onLongClickLabel = "Скопировать название заказа",
+        )
+    } else Modifier
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)
         .background(if (heading) TableHeading else if (total) TotalBackground else rowColor),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(33f).fillMaxHeight()
             .drawBehind { drawRect(stageStripe, size = Size(4.dp.toPx(), size.height)) }
-            .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier)
+            .then(titleInteraction)
             .padding(start = if (onOpen != null) 8.dp else 6.dp, end = 4.dp)
             .padding(vertical = if (heading || total) 12.dp else 10.dp), contentAlignment = Alignment.CenterStart) {
             Text(name, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp),

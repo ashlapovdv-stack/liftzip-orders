@@ -122,6 +122,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ru.liftzip.orders.app.ui.AppTextField
+import ru.liftzip.orders.app.ui.copyOrderNameOnLongPress
 import ru.liftzip.orders.app.ui.CostsEditor
 import ru.liftzip.orders.app.ui.EmptyState
 import ru.liftzip.orders.app.ui.PriceSearchViewModel
@@ -325,8 +326,10 @@ fun OrderEditorScreen(
                 documentError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
                 invoiceError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
                 item {
-                    AppTextField(state.counterparty, { value -> model.update { it.copy(counterparty = value) } },
-                        "Название заказа", error = state.errors["counterparty"], enabled = !state.salesLocked)
+                    Box(Modifier.fillMaxWidth().copyOrderNameOnLongPress(state.counterparty)) {
+                        AppTextField(state.counterparty, { value -> model.update { it.copy(counterparty = value) } },
+                            "Название заказа", error = state.errors["counterparty"], enabled = !state.salesLocked)
+                    }
                 }
                 item {
                     OrderSection {

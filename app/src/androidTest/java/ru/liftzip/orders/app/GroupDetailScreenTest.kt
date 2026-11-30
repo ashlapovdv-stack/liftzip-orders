@@ -1,6 +1,8 @@
 package ru.liftzip.orders.app
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
@@ -122,6 +124,62 @@ class GroupDetailScreenTest {
         compose.activityRule.scenario.close()
         runBlocking { jobs.joinAll() }
         database.close()
+    }
+
+    @Test fun longPressCopiesGroupOrderNameAndTapStillOpensIt() {
+        showScreen(1f)
+        seedClipboard("Предыдущий текст")
+        val title = compose.onNodeWithText(longTitle)
+        title.performTouchInput { longClick(center) }
+        assertEquals(longTitle, clipboardText())
+        org.junit.Assert.assertNull(openedOrder)
+
+        val secondTitle = "Заказ 11.11 электроника"
+        compose.onNodeWithText(secondTitle).performTouchInput { longClick(center) }
+        assertEquals(secondTitle, clipboardText())
+        org.junit.Assert.assertNull(openedOrder)
+
+        title.performTouchInput { click(center) }
+        assertEquals(orderId, openedOrder)
+        assertEquals(secondTitle, clipboardText())
+    }
+
+    @Test fun longPressCopiesNameInLockedOrderEditor() {
+        showOrder = true
+        showScreen(1f)
+        seedClipboard("Предыдущий текст")
+        compose.onNodeWithText(longTitle).assertIsNotEnabled()
+            .performTouchInput { longClick(center) }
+        assertEquals(longTitle, clipboardText())
+    }
+
+    @Test fun editableOrderNameCopiesCurrentTextAndRemainsEditable() {
+        showOrder = true
+        newOrderPreview = true
+        showScreen(1f)
+        val nameField = compose.onNodeWithText("Название заказа")
+        seedClipboard("Предыдущий текст")
+        nameField.performTouchInput { click(center) }.assertIsFocused()
+        assertEquals("Предыдущий текст", clipboardText())
+
+        val draftName = "Заказ для склада — новая позиция"
+        nameField.performTextReplacement(draftName)
+        nameField.performTouchInput { longClick(center) }
+        assertEquals(draftName, clipboardText())
+        nameField.performTextReplacement("Уточнённое название заказа")
+        compose.onNodeWithText("Уточнённое название заказа").assertExists()
+    }
+
+    private fun seedClipboard(text: String) {
+        compose.runOnIdle {
+            checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java))
+                .setPrimaryClip(ClipData.newPlainText("Тест", text))
+        }
+    }
+
+    private fun clipboardText(): String? = compose.runOnIdle {
+        checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java))
+            .primaryClip?.getItemAt(0)?.text?.toString()
     }
 
     @Test fun compactTableShowsAllAmountsAndActionsCompleteAndReopenGroup() {
