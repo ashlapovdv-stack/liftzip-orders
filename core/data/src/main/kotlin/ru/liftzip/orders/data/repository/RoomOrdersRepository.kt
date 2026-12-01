@@ -289,6 +289,9 @@ class RoomOrdersRepository(
                     row.name, row.article,
                     ReceiptProgress(row.orderedQuantity?.decimal(), row.receivedQuantity?.decimal(), row.receiptComplete),
                     row.imageId?.uuid(),
+                    deliveryWeight = row.deliveryWeight?.decimal(),
+                    deliveryTariff = row.deliveryTariff?.decimal(),
+                    deliveryRate = row.deliveryRate?.decimal(),
                 )
             }
         }.flowOn(Dispatchers.IO)

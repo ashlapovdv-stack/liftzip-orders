@@ -35,6 +35,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -46,13 +47,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.liftzip.orders.app.ui.EmptyState
 import ru.liftzip.orders.app.ui.formatDecimal
+import ru.liftzip.orders.app.ui.formatRubles
 import ru.liftzip.orders.app.ui.parseDecimal
 import ru.liftzip.orders.app.ui.rememberLoaded
+import ru.liftzip.orders.domain.calculation.ReceiptCalculator
+import ru.liftzip.orders.domain.calculation.ReceiptSummary
 import ru.liftzip.orders.domain.model.DomainValidationException
 import ru.liftzip.orders.domain.model.OrderAction
 import ru.liftzip.orders.domain.model.ReceiptPosition
@@ -66,12 +72,16 @@ private val PartialForeground = Color(0xFF79510A)
 private val ReceivedBackground = Color(0xFFD9F0E3)
 private val ReceivedForeground = Color(0xFF17613B)
 
+private data class ReceiptSnapshot(val positions: List<ReceiptPosition>, val summary: ReceiptSummary)
+
 private class ReceiptViewModel(
     private val repository: OrdersRepository,
     orderId: UUID? = null,
 ) : ViewModel() {
-    val positions = repository.observeReceiptPositions(orderId)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null as List<ReceiptPosition>?)
+    val snapshot = repository.observeReceiptPositions(orderId)
+        .map { positions -> ReceiptSnapshot(positions, ReceiptCalculator.summarize(positions)) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null as ReceiptSnapshot?)
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
@@ -109,7 +119,8 @@ private class ReceiptViewModel(
 @Composable
 internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit) {
     val model = viewModel<ReceiptViewModel>(factory = viewModelFactory { initializer { ReceiptViewModel(repository) } })
-    val positions by model.positions.collectAsState()
+    val snapshot by model.snapshot.collectAsState()
+    val positions = snapshot?.positions
     val busy by model.busy.collectAsState()
     val error by model.error.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
@@ -125,6 +136,7 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
     }
     val focusManager = LocalFocusManager.current
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        ReceiptOverview(snapshot?.summary)
         OutlinedTextField(
             query, { query = it }, modifier = Modifier.fillMaxWidth().testTag("receipt-search"),
             placeholder = { Text("Товар, артикул, заказ") },
@@ -161,6 +173,52 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
         }
     }
     error?.let { ReceiptError(it, model::clearError) }
+}
+
+@Composable
+private fun ReceiptOverview(summary: ReceiptSummary?) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 8.dp)) {
+            ReceiptMetric(
+                label = "Ожидается",
+                value = summary?.let { summaryValue("${it.knownQuantity.formatDecimal()} шт.", it.positionCount, it.unknownQuantityCount) } ?: "…",
+                detail = summary?.unknownQuantityCount?.takeIf { it > 0 }?.let { "Без кол-ва: $it поз." },
+                tag = "receipt-total-quantity",
+                modifier = Modifier.weight(1f),
+            )
+            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ReceiptMetric(
+                label = "Расчётная доставка",
+                value = summary?.let { summaryValue(it.knownDeliveryRubles.formatRubles(), it.positionCount, it.unknownDeliveryCount) } ?: "…",
+                detail = summary?.unknownDeliveryCount?.takeIf { it > 0 }?.let { "Без расчёта: $it поз." },
+                tag = "receipt-total-delivery",
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+private fun summaryValue(knownValue: String, positionCount: Int, unknownCount: Int): String = when {
+    unknownCount == 0 -> knownValue
+    unknownCount == positionCount -> "—"
+    else -> "от $knownValue"
+}
+
+@Composable
+private fun ReceiptMetric(label: String, value: String, detail: String?, tag: String, modifier: Modifier) {
+    Column(modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center)
+        Text(value, modifier = Modifier.testTag(tag), style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center) }
+    }
 }
 
 @Composable
@@ -335,12 +393,12 @@ internal fun ReceiptQuantityDialog(
 internal fun OrderReceiptDialog(repository: OrdersRepository, orderId: UUID, alreadyReceived: Boolean, onDismiss: () -> Unit) {
     val model = viewModel<ReceiptViewModel>(key = "order-receipt-$orderId",
         factory = viewModelFactory { initializer { ReceiptViewModel(repository, orderId) } })
-    val positions by model.positions.collectAsState()
+    val snapshot by model.snapshot.collectAsState()
     val busy by model.busy.collectAsState()
     val error by model.error.collectAsState()
     var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
-    val current = positions
+    val current = snapshot?.positions
     val complete = current?.let { if (it.isEmpty()) alreadyReceived else it.all { position -> position.progress.complete } } ?: alreadyReceived
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Получение заказа") },

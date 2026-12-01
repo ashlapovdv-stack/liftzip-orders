@@ -379,15 +379,22 @@ class GroupDetailScreenTest {
             val id = repository.saveOrder(SaveOrderCommand(UUID.randomUUID(), date = LocalDate.parse("2026-11-12"),
                 counterparty = "Тест частичного прихода", receivedPayment = BigDecimal.ZERO, costsConfirmed = false,
                 lines = listOf(OrderLineDraft(productName = "Тест прихода", article = "TEST-123", quantity = BigDecimal("5"),
-                    saleUnitPrice = BigDecimal.ONE, zeroSalePriceConfirmed = true)), costs = emptyList()))
+                    saleUnitPrice = BigDecimal.ONE, zeroSalePriceConfirmed = true,
+                    deliveryWeight = BigDecimal("0.2"), deliveryTariff = BigDecimal("50"),
+                    deliveryPlanDate = LocalDate.parse("2026-11-12"))), costs = emptyList(), orderRate = BigDecimal("13")))
             repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), repository.observeOrder(id).first()!!.group.id))
             repository.observeReceiptPositions(id).first().single()
         }
         showReceipt = true
         showScreen(1f)
+        compose.onNodeWithTag("receipt-total-quantity").assertTextEquals("8 шт.")
+        compose.onNodeWithTag("receipt-total-delivery").assertTextEquals("от 760 ₽")
+        compose.onNodeWithText("Без расчёта: 2 поз.").assertExists()
         compose.onNodeWithTag("receipt-search").performTextReplacement("TEST-123")
         compose.onNodeWithTag("receipt-search").performImeAction()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("receive-${position.id}").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("receipt-total-quantity").assertTextEquals("8 шт.")
+        compose.onNodeWithTag("receipt-total-delivery").assertTextEquals("от 760 ₽")
         compose.onNodeWithTag("receive-${position.id}").performClick()
         compose.onNodeWithTag("receipt-quantity").performTextReplacement("2")
         compose.onNodeWithText("Приёмка товара").assertExists()
@@ -396,6 +403,12 @@ class GroupDetailScreenTest {
             runBlocking { repository.observeReceiptPositions(position.orderId).first().single().progress.received!!.compareTo(BigDecimal("2")) == 0 }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Осталось 3 из 5 шт.", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("receipt-total-quantity").assertTextEquals("6 шт.")
+        compose.onNodeWithTag("receipt-total-delivery").assertTextEquals("от 500 ₽")
+        compose.onNodeWithText("Все").performClick()
+        compose.onNodeWithTag("receipt-total-quantity").assertTextEquals("6 шт.")
+        compose.onNodeWithTag("receipt-total-delivery").assertTextEquals("от 500 ₽")
+        compose.onNodeWithText("Ожидаются").performClick()
         capture("receipt-screen.png")
         compose.onNodeWithTag("receipt-position-${position.id}").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Получено 2 / 5", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

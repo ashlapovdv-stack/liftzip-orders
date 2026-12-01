@@ -19,6 +19,7 @@ private val monthFormatter = DateTimeFormatter.ofPattern("LLLL", Locale.forLangu
 
 fun Money.formatAmount(): String = moneyFormat.format(toBigDecimal())
 fun Money.format(): String = "${formatAmount()} ₽"
+fun BigDecimal.formatRubles(): String = "${moneyFormat.format(this)} ₽"
 fun BigDecimal.formatDecimal(): String = stripTrailingZeros().toPlainString()
 fun LocalDate.formatDate(): String = format(dateFormatter)
 fun Instant.formatDateTime(): String = atZone(ZoneId.systemDefault()).format(dateTimeFormatter)

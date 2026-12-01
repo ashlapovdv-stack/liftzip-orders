@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.liftzip.orders.data.database.OrdersDatabase
 import ru.liftzip.orders.data.repository.RoomOrdersRepository
+import ru.liftzip.orders.domain.calculation.ReceiptCalculator
 import ru.liftzip.orders.domain.model.*
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -118,9 +119,11 @@ class OrderFulfillmentTest {
     }
 
     @Test fun partialReceiptsAcrossOrdersAndCorrectionsDriveFulfillment() = runBlocking {
-        val order = command().let { it.copy(lines = listOf(
-            it.lines.single().copy(quantity = BigDecimal("5"), images = listOf(byteArrayOf(1, 2, 3))),
-            it.lines.single().copy(productName = "Вторая позиция", quantity = BigDecimal("2")),
+        val order = command().let { it.copy(orderRate = BigDecimal("13"), lines = listOf(
+            it.lines.single().copy(quantity = BigDecimal("5"), images = listOf(byteArrayOf(1, 2, 3)),
+                deliveryWeight = BigDecimal("0.2"), deliveryTariff = BigDecimal("50"), deliveryPlanDate = it.date),
+            it.lines.single().copy(productName = "Вторая позиция", quantity = BigDecimal("2"),
+                deliveryWeight = BigDecimal("0.5"), deliveryTariff = BigDecimal("20"), deliveryPlanDate = it.date),
         )) }
         val first = repository.saveOrder(order)
         val another = repository.saveOrder(command())
@@ -135,10 +138,17 @@ class OrderFulfillmentTest {
         }
         val rows = repository.observeReceiptPositions().first()
         assertEquals(3, rows.size)
+        val beforeSummary = ReceiptCalculator.summarize(rows)
+        assertEquals(BigDecimal("8"), beforeSummary.knownQuantity)
+        assertEquals(BigDecimal("910.00"), beforeSummary.knownDeliveryRubles)
+        assertEquals(1, beforeSummary.unknownDeliveryCount)
         val row = rows.single { it.id == originalLine.id }
         assertArrayEquals(byteArrayOf(1, 2, 3), repository.receiptImage(row.imageId!!))
         val partial = row.progress.receive(BigDecimal("2"))
         repository.setLineReceipt(row.id, row.progress, partial)
+        val partialSummary = ReceiptCalculator.summarize(repository.observeReceiptPositions().first())
+        assertEquals(BigDecimal("6"), partialSummary.knownQuantity)
+        assertEquals(BigDecimal("650.00"), partialSummary.knownDeliveryRubles)
         val received = repository.observeOrder(first).first()!!
         assertFalse(received.order.fulfillment.received)
         assertEquals(GroupState.IN_DELIVERY, received.group.state)
@@ -162,8 +172,13 @@ class OrderFulfillmentTest {
         assertEquals(GroupState.IN_DELIVERY, repository.observeOrder(another).first()!!.group.state)
         repository.setOrderAction(another, OrderAction.RECEIVED, true)
         assertEquals(GroupState.COMPLETED, repository.observeOrder(first).first()!!.group.state)
+        assertEquals(0, ReceiptCalculator.summarize(repository.observeReceiptPositions().first()).positionCount)
         val complete = repository.observeReceiptPositions(first).first().single { it.id == row.id }.progress
         repository.setLineReceipt(row.id, complete, complete.withReceived(BigDecimal.ONE))
+        val correctedSummary = ReceiptCalculator.summarize(repository.observeReceiptPositions().first())
+        assertEquals(BigDecimal("4"), correctedSummary.knownQuantity)
+        assertEquals(BigDecimal("520.00"), correctedSummary.knownDeliveryRubles)
+        assertEquals(0, correctedSummary.unknownDeliveryCount)
         assertEquals(GroupState.IN_DELIVERY, repository.observeOrder(first).first()!!.group.state)
         assertFalse(repository.observeOrder(first).first()!!.order.fulfillment.received)
         assertTrue(repository.observeOrder(another).first()!!.order.fulfillment.received)

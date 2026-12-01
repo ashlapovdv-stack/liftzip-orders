@@ -77,4 +77,7 @@ data class ReceiptPosition(
     val article: String?,
     val progress: ReceiptProgress,
     val imageId: UUID?,
+    val deliveryWeight: BigDecimal? = null,
+    val deliveryTariff: BigDecimal? = null,
+    val deliveryRate: BigDecimal? = null,
 )
