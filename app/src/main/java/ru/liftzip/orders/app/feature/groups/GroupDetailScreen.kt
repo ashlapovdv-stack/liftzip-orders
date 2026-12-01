@@ -138,9 +138,6 @@ fun GroupDetailScreen(
                         if (action == OrderAction.RECEIVED) receiptOrder = id
                         else model.setAction(id, action, checked)
                     }
-                    if (!current.summary.isComplete) {
-                        Text("Расчёт неполный; неизвестные затраты не заменены нулём", color = MaterialTheme.colorScheme.error)
-                    }
                 }
                 if (current.summary.group.state == GroupState.FORMING) {
                     item {
