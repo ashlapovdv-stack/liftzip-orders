@@ -54,6 +54,7 @@ import ru.liftzip.orders.domain.model.GroupSummary
 import ru.liftzip.orders.domain.model.Money
 import ru.liftzip.orders.domain.model.OrderDetails
 import ru.liftzip.orders.domain.model.OrderAction
+import ru.liftzip.orders.domain.model.OrderFulfillment
 import ru.liftzip.orders.domain.model.OrderLineDraft
 import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
@@ -289,6 +290,8 @@ class RoomOrdersRepository(
                     row.name, row.article,
                     ReceiptProgress(row.orderedQuantity?.decimal(), row.receivedQuantity?.decimal(), row.receiptComplete),
                     row.imageId?.uuid(),
+                    orderStage = OrderFulfillment(withdrawn = row.withdrawn, transferred = row.transferred,
+                        paid = row.paid, received = row.orderReceived).stage,
                     deliveryWeight = row.deliveryWeight?.decimal(),
                     deliveryTariff = row.deliveryTariff?.decimal(),
                     deliveryRate = row.deliveryRate?.decimal(),

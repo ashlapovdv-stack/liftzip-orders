@@ -119,6 +119,7 @@ interface OrdersDao {
             g.number AS groupNumber, l.productNameSnapshot AS name, l.articleSnapshot AS article,
             l.quantity AS orderedQuantity, l.receivedQuantity, l.receiptComplete,
             l.deliveryWeight, l.deliveryTariff, l.deliveryRate,
+            o.withdrawn, o.transferred, o.paid, o.received AS orderReceived,
             (SELECT i.id FROM order_line_images i WHERE i.lineId = l.id ORDER BY i.position, i.id LIMIT 1) AS imageId
         FROM order_lines l
         JOIN orders o ON o.id = l.orderId
@@ -242,4 +243,8 @@ data class ReceiptPositionRow(
     val deliveryWeight: String?,
     val deliveryTariff: String?,
     val deliveryRate: String?,
+    val withdrawn: Boolean,
+    val transferred: Boolean,
+    val paid: Boolean,
+    val orderReceived: Boolean,
 )

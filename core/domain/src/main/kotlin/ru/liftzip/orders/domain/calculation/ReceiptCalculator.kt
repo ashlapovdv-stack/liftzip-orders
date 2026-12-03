@@ -22,7 +22,7 @@ object ReceiptCalculator {
         var unknownDelivery = 0
 
         for (position in positions) {
-            if (position.progress.complete) continue
+            if (!position.inDelivery) continue
             positionCount++
             val remaining = position.progress.remaining
             if (remaining == null) unknownQuantity++ else quantity = quantity.add(remaining)

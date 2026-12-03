@@ -133,9 +133,20 @@ class OrderFulfillmentTest {
         val attempt = runCatching { repository.setLineReceipt(originalLine.id, originalLine.receipt, originalLine.receipt.receive(BigDecimal.ONE)) }
         assertTrue(attempt.exceptionOrNull() is DomainValidationException)
         repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), initial.group.id))
-        for (id in listOf(first, another)) {
-            for (action in listOf(OrderAction.WITHDRAWN, OrderAction.TRANSFERRED, OrderAction.PAID)) repository.setOrderAction(id, action, true)
-        }
+        // The receipt list remains available for all formed orders; transit totals follow each order's stage.
+        assertEquals(3, repository.observeReceiptPositions().first().size)
+        assertEquals(0, ReceiptCalculator.summarize(repository.observeReceiptPositions().first()).positionCount)
+        for (action in listOf(OrderAction.WITHDRAWN, OrderAction.TRANSFERRED, OrderAction.PAID)) repository.setOrderAction(first, action, true)
+        assertEquals(GroupState.CALCULATING, repository.observeOrder(first).first()!!.group.state)
+        val inTransit = ReceiptCalculator.summarize(repository.observeReceiptPositions().first())
+        assertEquals(2, inTransit.positionCount)
+        assertEquals(BigDecimal("7"), inTransit.knownQuantity)
+        assertEquals(BigDecimal("910.00"), inTransit.knownDeliveryRubles)
+        assertEquals(0, inTransit.unknownDeliveryCount)
+        repository.setOrderAction(another, OrderAction.WITHDRAWN, true)
+        repository.setOrderAction(another, OrderAction.TRANSFERRED, true)
+        assertEquals(2, ReceiptCalculator.summarize(repository.observeReceiptPositions().first()).positionCount)
+        repository.setOrderAction(another, OrderAction.PAID, true)
         val rows = repository.observeReceiptPositions().first()
         assertEquals(3, rows.size)
         val beforeSummary = ReceiptCalculator.summarize(rows)
@@ -149,6 +160,12 @@ class OrderFulfillmentTest {
         val partialSummary = ReceiptCalculator.summarize(repository.observeReceiptPositions().first())
         assertEquals(BigDecimal("6"), partialSummary.knownQuantity)
         assertEquals(BigDecimal("650.00"), partialSummary.knownDeliveryRubles)
+        repository.setOrderAction(first, OrderAction.PAID, false)
+        val afterUncheck = ReceiptCalculator.summarize(repository.observeReceiptPositions().first())
+        assertEquals(1, afterUncheck.positionCount)
+        assertEquals(BigDecimal.ONE, afterUncheck.knownQuantity)
+        repository.setOrderAction(first, OrderAction.PAID, true)
+        assertEquals(partialSummary, ReceiptCalculator.summarize(repository.observeReceiptPositions().first()))
         val received = repository.observeOrder(first).first()!!
         assertFalse(received.order.fulfillment.received)
         assertEquals(GroupState.IN_DELIVERY, received.group.state)

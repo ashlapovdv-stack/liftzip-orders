@@ -3,12 +3,24 @@ package ru.liftzip.orders.domain
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import ru.liftzip.orders.domain.calculation.ReceiptCalculator
+import ru.liftzip.orders.domain.model.OrderStage
 import ru.liftzip.orders.domain.model.ReceiptPosition
 import ru.liftzip.orders.domain.model.ReceiptProgress
 import java.math.BigDecimal
 import java.util.UUID
 
 class ReceiptCalculatorTest {
+    @Test fun transitSummaryFollowsEachOrderStage() {
+        val row = position("5", "2", weight = "0.2", tariff = "50", rate = "13")
+        val pending = listOf(OrderStage.ACCEPTED, OrderStage.AWAITING_TRANSFER, OrderStage.AWAITING_PAYMENT)
+            .map { stage -> position("100", weight = "1", tariff = "50", rate = "13").copy(orderStage = stage) }
+        val summary = ReceiptCalculator.summarize(pending + row)
+        assertEquals(1, summary.positionCount)
+        assertEquals(BigDecimal("3"), summary.knownQuantity)
+        assertEquals(BigDecimal("390.00"), summary.knownDeliveryRubles)
+        assertEquals(0, ReceiptCalculator.summarize(pending).positionCount)
+    }
+
     @Test fun summaryIncludesOnlyOutstandingUnitsAndTheirPlannedDelivery() {
         val partiallyReceived = position("5", "2", weight = "0.2", tariff = "50", rate = "13")
         val waiting = position("2", weight = "0.75", tariff = "20", rate = "10")
@@ -71,6 +83,7 @@ class ReceiptCalculatorTest {
         id = UUID.randomUUID(), orderId = UUID.randomUUID(), orderNumber = 1,
         orderTitle = "Тестовый заказ", groupNumber = 1, name = "Товар", article = null,
         progress = ReceiptProgress(ordered?.toBigDecimal(), received.toBigDecimal()), imageId = null,
+        orderStage = OrderStage.IN_DELIVERY,
         deliveryWeight = weight?.toBigDecimal(), deliveryTariff = tariff?.toBigDecimal(), deliveryRate = rate?.toBigDecimal(),
     )
 }

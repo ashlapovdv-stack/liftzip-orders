@@ -74,6 +74,10 @@ private val ReceivedForeground = Color(0xFF17613B)
 
 private data class ReceiptSnapshot(val positions: List<ReceiptPosition>, val summary: ReceiptSummary)
 
+private enum class ReceiptFilter(val label: String) {
+    AWAITING("Ожидаются"), IN_DELIVERY("В пути"), ALL("Все")
+}
+
 private class ReceiptViewModel(
     private val repository: OrdersRepository,
     orderId: UUID? = null,
@@ -116,6 +120,7 @@ private class ReceiptViewModel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit) {
     val model = viewModel<ReceiptViewModel>(factory = viewModelFactory { initializer { ReceiptViewModel(repository) } })
@@ -124,12 +129,17 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
     val busy by model.busy.collectAsState()
     val error by model.error.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
-    var showAll by rememberSaveable { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(ReceiptFilter.AWAITING) }
     var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
-    val filtered = remember(positions, query, showAll) {
+    val filtered = remember(positions, query, filter) {
         val needle = query.trim().lowercase()
         positions.orEmpty().filter { position ->
-            (showAll || !position.progress.complete) &&
+            val matchesFilter = when (filter) {
+                ReceiptFilter.AWAITING -> !position.progress.complete
+                ReceiptFilter.IN_DELIVERY -> position.inDelivery
+                ReceiptFilter.ALL -> true
+            }
+            matchesFilter &&
                 listOf(position.name, position.article.orEmpty(), position.orderTitle, position.orderNumber.toString())
                     .any { it.lowercase().contains(needle) }
         }
@@ -149,12 +159,18 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
             shape = RoundedCornerShape(12.dp),
             textStyle = MaterialTheme.typography.bodyMedium,
         )
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !showAll, onClick = { showAll = false }, label = { Text("Ожидаются") })
-            FilterChip(selected = showAll, onClick = { showAll = true }, label = { Text("Все") })
+        FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReceiptFilter.entries.forEach { option ->
+                FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option.label) },
+                    modifier = Modifier.testTag("receipt-filter-${option.name.lowercase()}"))
+            }
         }
         if (positions == null) Text("Загрузка…", Modifier.padding(8.dp))
-        else if (filtered.isEmpty()) EmptyState(if (query.isBlank() && !showAll) "Нет ожидаемых товаров" else "Товары не найдены")
+        else if (filtered.isEmpty()) EmptyState(when {
+            query.isNotBlank() || filter == ReceiptFilter.ALL -> "Товары не найдены"
+            filter == ReceiptFilter.IN_DELIVERY -> "Нет товаров в пути"
+            else -> "Нет ожидаемых товаров"
+        })
         else LazyColumn(
             Modifier.fillMaxWidth().weight(1f).testTag("receipt-list"),
             contentPadding = PaddingValues(bottom = 12.dp),
@@ -184,11 +200,17 @@ private fun ReceiptOverview(summary: ReceiptSummary?) {
     ) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 8.dp)) {
             ReceiptMetric(
-                label = "Ожидается",
-                value = summary?.let { summaryValue("${it.knownQuantity.formatDecimal()} шт.", it.positionCount, it.unknownQuantityCount) } ?: "…",
-                detail = summary?.unknownQuantityCount?.takeIf { it > 0 }?.let { "Без кол-ва: $it поз." },
-                tag = "receipt-total-quantity",
+                label = "В пути",
+                value = summary?.let { "${it.positionCount} поз." } ?: "…",
+                detail = summary?.let {
+                    buildString {
+                        append(summaryValue("${it.knownQuantity.formatDecimal()} шт.", it.positionCount, it.unknownQuantityCount))
+                        if (it.unknownQuantityCount > 0) append("\nБез кол-ва: ${it.unknownQuantityCount} поз.")
+                    }
+                },
+                tag = "receipt-total-positions",
                 modifier = Modifier.weight(1f),
+                detailTag = "receipt-total-quantity",
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ReceiptMetric(
@@ -209,15 +231,15 @@ private fun summaryValue(knownValue: String, positionCount: Int, unknownCount: I
 }
 
 @Composable
-private fun ReceiptMetric(label: String, value: String, detail: String?, tag: String, modifier: Modifier) {
+private fun ReceiptMetric(label: String, value: String, detail: String?, tag: String, modifier: Modifier, detailTag: String? = null) {
     Column(modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center)
         Text(value, modifier = Modifier.testTag(tag), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center) }
+        detail?.let { Text(it, modifier = detailTag?.let { tag -> Modifier.testTag(tag) } ?: Modifier,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
     }
 }
 

@@ -77,7 +77,10 @@ data class ReceiptPosition(
     val article: String?,
     val progress: ReceiptProgress,
     val imageId: UUID?,
+    val orderStage: OrderStage,
     val deliveryWeight: BigDecimal? = null,
     val deliveryTariff: BigDecimal? = null,
     val deliveryRate: BigDecimal? = null,
-)
+) {
+    val inDelivery: Boolean get() = orderStage == OrderStage.IN_DELIVERY && !progress.complete
+}
