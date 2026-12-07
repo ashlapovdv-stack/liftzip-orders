@@ -67,7 +67,7 @@ class MigrationTest {
             close()
         }
         helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true,
-            OrdersDatabase.MIGRATION_3_4, OrdersDatabase.MIGRATION_4_5, OrdersDatabase.MIGRATION_5_6, OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8, OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10, OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15).use { db ->
+            OrdersDatabase.MIGRATION_3_4, OrdersDatabase.MIGRATION_4_5, OrdersDatabase.MIGRATION_5_6, OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8, OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10, OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15, OrdersDatabase.MIGRATION_15_16).use { db ->
             db.query("SELECT receivedPaymentMinor,manualDeliveryPriceMinor,orderRate,withdrawn,transferred,received FROM orders").use { c ->
                 c.moveToFirst(); assertEquals(500000L, c.getLong(0))
                 assertEquals(true, c.isNull(1)); assertEquals(true, c.isNull(2))
@@ -83,7 +83,7 @@ class MigrationTest {
             execSQL("CREATE UNIQUE INDEX index_settlement_groups_one_forming ON settlement_groups(state) WHERE state='FORMING'")
             close()
         }
-        helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true, OrdersDatabase.MIGRATION_5_6, OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8, OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10, OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15).use { db ->
+        helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true, OrdersDatabase.MIGRATION_5_6, OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8, OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10, OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15, OrdersDatabase.MIGRATION_15_16).use { db ->
             db.query("SELECT orderRate,manualDeliveryPriceMinor,withdrawn,transferred,received FROM orders").use { c ->
                 c.moveToFirst(); assertEquals("13.25", c.getString(0)); assertEquals(0L, c.getLong(1))
                 for (index in 2..4) assertEquals(0, c.getInt(index))
@@ -92,7 +92,7 @@ class MigrationTest {
     }
 
 
-    @Test fun migration14To15PreservesCompletedAndAwaitingPositionsIncludingUnknownQuantities() {
+    @Test fun migration15To16PreservesReceiptsAndCreatesEmptyProblemRegister() {
         helper.createDatabase(databaseName, 6).apply {
             val previousMigrations = listOf(OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8,
                 OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10, OrdersDatabase.MIGRATION_10_11,
@@ -104,14 +104,23 @@ class MigrationTest {
             execSQL("INSERT INTO orders(id,number,date,counterparty,groupId,receivedPaymentMinor,costsConfirmed,calculationState,createdAt,updatedAt,revision,withdrawn,transferred,received,paid,comment) VALUES('waiting',2,'2026-11-11','Тест','g',100000,0,'INCOMPLETE',1,1,1,1,1,0,1,'')")
             execSQL("INSERT INTO order_lines(id,orderId,productId,productNameSnapshot,quantity,createdAt,updatedAt,revision) VALUES('known','received','p','Товар','5.25',1,1,1),('unknown','received','p','Без количества',NULL,1,1,1),('waiting-line','waiting','p','Ожидается','2',1,1,1)")
             execSQL("INSERT INTO order_line_images VALUES('img','known',0,X'0102')")
-            version = 14
+            OrdersDatabase.MIGRATION_14_15.migrate(this)
+            execSQL("UPDATE order_lines SET receivedQuantity='1' WHERE id='waiting-line'")
+            version = 15
             close()
         }
-        helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true, OrdersDatabase.MIGRATION_14_15).use { db ->
+        helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true, OrdersDatabase.MIGRATION_15_16).use { db ->
+            db.query("SELECT count(*) FROM order_problems").use { c ->
+                assertEquals(true, c.moveToFirst()); assertEquals(0, c.getInt(0))
+            }
+            db.execSQL("INSERT INTO order_problems(id,orderId,reason,comment,openedAt,updatedAt,resolvedAt,resolution,revision) VALUES('problem','received','Возврат','',2,2,NULL,'',1)")
+            db.query("SELECT reason,resolvedAt FROM order_problems WHERE orderId='received'").use { c ->
+                assertEquals(true, c.moveToFirst()); assertEquals("Возврат", c.getString(0)); assertEquals(true, c.isNull(1))
+            }
             db.query("SELECT id,receivedQuantity,receiptComplete FROM order_lines ORDER BY id").use { c ->
                 assertEquals(true, c.moveToNext()); assertEquals("known", c.getString(0)); assertEquals("5.25", c.getString(1)); assertEquals(1, c.getInt(2))
                 assertEquals(true, c.moveToNext()); assertEquals("unknown", c.getString(0)); assertEquals(true, c.isNull(1)); assertEquals(1, c.getInt(2))
-                assertEquals(true, c.moveToNext()); assertEquals("waiting-line", c.getString(0)); assertEquals("0", c.getString(1)); assertEquals(0, c.getInt(2))
+                assertEquals(true, c.moveToNext()); assertEquals("waiting-line", c.getString(0)); assertEquals("1", c.getString(1)); assertEquals(0, c.getInt(2))
                 assertEquals(false, c.moveToNext())
             }
             db.query("SELECT receivedPaymentMinor,received,paid FROM orders WHERE id='received'").use { c ->
@@ -135,7 +144,7 @@ class MigrationTest {
         helper.runMigrationsAndValidate(databaseName, OrdersDatabase.SCHEMA_VERSION, true,
             OrdersDatabase.MIGRATION_6_7, OrdersDatabase.MIGRATION_7_8,
             OrdersDatabase.MIGRATION_8_9, OrdersDatabase.MIGRATION_9_10,
-            OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15).use { db ->
+            OrdersDatabase.MIGRATION_10_11, OrdersDatabase.MIGRATION_11_12, OrdersDatabase.MIGRATION_12_13, OrdersDatabase.MIGRATION_13_14, OrdersDatabase.MIGRATION_14_15, OrdersDatabase.MIGRATION_15_16).use { db ->
             db.query("SELECT quantity,saleUnitPriceMinor,comment FROM order_lines WHERE id='l'").use { c ->
                 assertEquals(true, c.moveToFirst())
                 assertEquals("2", c.getString(0))

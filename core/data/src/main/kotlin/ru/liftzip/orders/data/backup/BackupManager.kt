@@ -144,6 +144,7 @@ class BackupManager(
                     changeEvents = backupDao.allChangeEvents(), orderCommands = backupDao.allOrderCommands(),
                     groupCommands = backupDao.allGroupCommands(), metadata = backupDao.allMetadata().filterNot { it.key == PENDING || it.key == PRESERVE_PREVIOUS },
                     deliveryInvoices = backupDao.allDeliveryInvoices(), deliveryPayments = backupDao.allDeliveryPayments(),
+                    orderProblems = backupDao.allOrderProblems(),
                 )
                 val data = json.encodeToString(BackupPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
                 if (data.size > 64 * 1024 * 1024) throw BackupException("Данные заказа превышают допустимый размер архива")
@@ -270,9 +271,13 @@ class BackupManager(
                 else line.copy(receivedQuantity = "0", receiptComplete = false)
             })
         } else withPaidFlags
-        val counts = if (manifest.schemaVersion == 2) payload.counts().filterKeys { it !in setOf("deliveryInvoices", "deliveryPayments") } else payload.counts()
+        val counts = payload.counts().filterKeys { key ->
+            (manifest.schemaVersion != 2 || key !in setOf("deliveryInvoices", "deliveryPayments")) &&
+                (manifest.schemaVersion >= 16 || key != "orderProblems")
+        }
         if (counts != manifest.counts) throw BackupException("Количество записей не совпадает с manifest.json")
         if (manifest.schemaVersion == 2 && (payload.deliveryInvoices.isNotEmpty() || payload.deliveryPayments.isNotEmpty())) throw BackupException("Данные доставки не соответствуют версии архива")
+        if (manifest.schemaVersion < 16 && payload.orderProblems.isNotEmpty()) throw BackupException("Данные контроля не соответствуют версии архива")
         if (media.sortedBy { it.path } != manifest.media.sortedBy { it.path }) throw BackupException("Не совпадает состав или контрольная сумма вложений")
         val lines = payload.lines.mapTo(hashSetOf()) { it.id }
         val images = manifest.images.uniqueBy { it.id }
@@ -303,6 +308,7 @@ class BackupManager(
             backupDao.deletePriceRecords()
             backupDao.deleteCosts()
             backupDao.deleteLines()
+            backupDao.deleteOrderProblems()
             backupDao.deleteOrders()
             backupDao.deleteProducts()
             backupDao.deleteGroups()
@@ -316,6 +322,7 @@ class BackupManager(
             })
             backupDao.insertProducts(payload.products)
             backupDao.insertOrders(payload.orders)
+            backupDao.insertOrderProblems(payload.orderProblems)
             backupDao.insertLines(payload.lines)
             for (image in oldImages) {
                 val bytes = File(snapshot.staging, "legacy-photos/${image.id}").readBytes()
@@ -346,6 +353,17 @@ class BackupManager(
             val products = payload.products.uniqueBy { it.id }
             val groups = payload.groups.uniqueBy { it.id }
             val orders = payload.orders.uniqueBy { it.id }
+            payload.orderProblems.uniqueBy { it.id }
+            val activeProblemOrders = hashSetOf<String>()
+            payload.orderProblems.forEach { problem ->
+                UUID.fromString(problem.id)
+                val resolvedAt = problem.resolvedAt
+                if (problem.orderId !in orders || problem.reason.isBlank() || problem.revision < 1 ||
+                    problem.updatedAt < problem.openedAt ||
+                    (resolvedAt != null && resolvedAt !in problem.openedAt..problem.updatedAt) ||
+                    (resolvedAt == null && (problem.resolution.isNotEmpty() || !activeProblemOrders.add(problem.orderId)))
+                ) throw BackupException("Некорректная запись контроля заказа")
+            }
             val lines = payload.lines.uniqueBy { it.id }
             validateDeliveryBackup(payload)
             val costs = payload.costs.uniqueBy { it.id }
@@ -463,6 +481,7 @@ class BackupManager(
         "lines" to lines.size, "costs" to costs.size, "priceRecords" to priceRecords.size,
         "changeEvents" to changeEvents.size, "orderCommands" to orderCommands.size,
         "groupCommands" to groupCommands.size, "metadata" to metadata.size, "deliveryInvoices" to deliveryInvoices.size, "deliveryPayments" to deliveryPayments.size,
+        "orderProblems" to orderProblems.size,
     )
 
     private fun sha256(data: ByteArray): String = MessageDigest.getInstance("SHA-256")

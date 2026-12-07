@@ -8,6 +8,7 @@ import ru.liftzip.orders.data.database.GroupCommandEntity
 import ru.liftzip.orders.data.database.OrderCommandEntity
 import ru.liftzip.orders.data.database.OrderEntity
 import ru.liftzip.orders.data.database.OrderLineEntity
+import ru.liftzip.orders.data.database.OrderProblemEntity
 import ru.liftzip.orders.data.database.PriceRecordEntity
 import ru.liftzip.orders.data.database.ProductEntity
 import ru.liftzip.orders.data.database.SettlementGroupEntity
@@ -26,6 +27,7 @@ data class BackupPayload(
     val metadata: List<AppMetadataEntity>,
     val deliveryInvoices: List<ru.liftzip.orders.data.database.DeliveryInvoiceEntity> = emptyList(),
     val deliveryPayments: List<ru.liftzip.orders.data.database.DeliveryPaymentEntity> = emptyList(),
+    val orderProblems: List<OrderProblemEntity> = emptyList(),
 )
 
 @Serializable

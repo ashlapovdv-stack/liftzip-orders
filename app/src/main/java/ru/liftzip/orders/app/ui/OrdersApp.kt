@@ -20,6 +20,9 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.ReportProblem
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
@@ -60,10 +63,11 @@ import ru.liftzip.orders.app.feature.prices.PricesScreen
 import ru.liftzip.orders.app.feature.prices.ProductDetailScreen
 import ru.liftzip.orders.app.feature.settings.SettingsScreen
 import ru.liftzip.orders.app.feature.receipts.ReceiptScreen
+import ru.liftzip.orders.app.feature.control.OrderControlScreen
 import java.util.UUID
 
-private val tabTitles = listOf("Заказы", "Группы", "Приёмка", "История цен")
-private val tabIcons = listOf(Icons.Default.ShoppingCart, Icons.Default.List, Icons.Outlined.Inventory2, Icons.Default.DateRange)
+private val tabTitles = listOf("Заказы", "Группы", "Приёмка", "Контроль", "История цен")
+private val tabIcons = listOf(Icons.Default.ShoppingCart, Icons.Default.List, Icons.Outlined.Inventory2, Icons.Outlined.ReportProblem, Icons.Default.DateRange)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,15 +103,17 @@ fun OrdersApp(container: AppContainer) {
 
     NavHost(navController = nav, startDestination = "main", modifier = Modifier.fillMaxSize()) {
         composable("main") {
+            val activeProblemIds by remember(container.repository) { container.repository.observeActiveProblemOrderIds() }.collectAsState(initial = emptySet())
             MainScreenScaffold(selectedTab = selectedTab, onSelectTab = { mainModel.selectTab(it) },
-                onSettings = { nav.navigate("settings") }) {
+                onSettings = { nav.navigate("settings") }, activeProblemCount = activeProblemIds.size) {
                 when (selectedTab.coerceIn(tabTitles.indices)) {
                     0 -> OrdersScreen(container.repository,
                         onOpenOrder = { nav.navigate("order/$it") },
                         onNewOrder = { nav.navigate("order/new") },
-                        onOpenGroup = { nav.navigate("group/$it") })
+                        onOpenGroup = { nav.navigate("group/$it") }, activeProblemOrderIds = activeProblemIds)
                     1 -> GroupsScreen(container.repository) { nav.navigate("group/$it") }
                     2 -> ReceiptScreen(container.repository) { nav.navigate("order/$it") }
+                    3 -> OrderControlScreen(container.repository) { nav.navigate("order/$it") }
                     else -> PricesScreen(container.repository) { nav.navigate("product/$it") }
                 }
             }
@@ -156,12 +162,13 @@ fun OrdersApp(container: AppContainer) {
     }
 }
 
-/** Compact chrome shared by the three main tabs, including system bar insets. */
+/** Compact chrome shared by the main tabs, including system bar insets. */
 @Composable
 internal fun MainScreenScaffold(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
     onSettings: () -> Unit,
+    activeProblemCount: Int = 0,
     content: @Composable () -> Unit,
 ) {
     Scaffold(modifier = Modifier.navigationBarsPadding().imePadding(), containerColor = MaterialTheme.colorScheme.background,
@@ -192,9 +199,17 @@ internal fun MainScreenScaffold(
                                 Box(Modifier.size(36.dp, 24.dp).background(
                                     if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(8.dp)),
                                     contentAlignment = Alignment.Center) {
-                                    Icon(tabIcons[index], null, Modifier.size(20.dp), tint = color)
+                                    BadgedBox(badge = {
+                                        if (title == "Контроль" && activeProblemCount > 0) {
+                                            Badge(containerColor = Color(0xFFAD5B13), contentColor = Color.White,
+                                                modifier = Modifier.testTag("control-tab-badge")) {
+                                                Text(if (activeProblemCount > 99) "99+" else activeProblemCount.toString(), fontSize = 9.sp)
+                                            }
+                                        }
+                                    }) { Icon(tabIcons[index], null, Modifier.size(20.dp), tint = color) }
                                 }
-                                Text(title, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp), color = color)
+                                Text(if (title == "История цен") "История" else title,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp), color = color, maxLines = 1)
                             }
                         }
                     }

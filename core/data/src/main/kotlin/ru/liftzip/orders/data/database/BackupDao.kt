@@ -28,6 +28,7 @@ interface BackupDao {
     @Query("SELECT * FROM products") suspend fun allProducts(): List<ProductEntity>
     @Query("SELECT * FROM settlement_groups") suspend fun allGroups(): List<SettlementGroupEntity>
     @Query("SELECT * FROM orders") suspend fun allOrders(): List<OrderEntity>
+    @Query("SELECT * FROM order_problems") suspend fun allOrderProblems(): List<OrderProblemEntity>
     @Query("SELECT * FROM order_lines") suspend fun allLines(): List<OrderLineEntity>
     @Query("SELECT * FROM cost_entries") suspend fun allCosts(): List<CostEntryEntity>
     @Query("SELECT * FROM price_records") suspend fun allPriceRecords(): List<PriceRecordEntity>
@@ -39,6 +40,7 @@ interface BackupDao {
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertProducts(items: List<ProductEntity>)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertGroups(items: List<SettlementGroupEntity>)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertOrders(items: List<OrderEntity>)
+    @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertOrderProblems(items: List<OrderProblemEntity>)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertLines(items: List<OrderLineEntity>)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertCosts(items: List<CostEntryEntity>)
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertPriceRecords(items: List<PriceRecordEntity>)
@@ -53,6 +55,7 @@ interface BackupDao {
     @Query("DELETE FROM price_records") suspend fun deletePriceRecords()
     @Query("DELETE FROM cost_entries") suspend fun deleteCosts()
     @Query("DELETE FROM order_lines") suspend fun deleteLines()
+    @Query("DELETE FROM order_problems") suspend fun deleteOrderProblems()
     @Query("DELETE FROM orders") suspend fun deleteOrders()
     @Query("DELETE FROM products") suspend fun deleteProducts()
     @Query("DELETE FROM settlement_groups") suspend fun deleteGroups()

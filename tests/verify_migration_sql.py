@@ -60,7 +60,12 @@ def compare(db, version):
     if version >= 15:
         expected.execute("ALTER TABLE order_lines ADD COLUMN receivedQuantity TEXT DEFAULT '0'")
         expected.execute("ALTER TABLE order_lines ADD COLUMN receiptComplete INTEGER NOT NULL DEFAULT 0")
-    for table in definition['entities'] + ([{'tableName': 'order_line_images'}] if version >= 10 else []):
+    extra_tables = [{'tableName': 'order_line_images'}] if version >= 10 else []
+    if version >= 16:
+        expected.execute('CREATE TABLE order_problems (id TEXT NOT NULL PRIMARY KEY, orderId TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, openedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, resolvedAt INTEGER, resolution TEXT NOT NULL, revision INTEGER NOT NULL, FOREIGN KEY(orderId) REFERENCES orders(id) ON UPDATE NO ACTION ON DELETE CASCADE)')
+        expected.execute('CREATE INDEX index_order_problems_orderId_resolvedAt ON order_problems(orderId, resolvedAt)')
+        extra_tables.append({'tableName': 'order_problems'})
+    for table in definition['entities'] + extra_tables:
         name = table['tableName']
         for pragma in ('table_info', 'foreign_key_list'):
             actual_rows = db.execute(f'PRAGMA {pragma}("{name}")').fetchall()
@@ -122,6 +127,8 @@ for start in range(1, CURRENT):
         db.execute('ALTER TABLE order_lines ADD COLUMN comment TEXT')
     if start >= 14:
         migrate(db, 13)
+    if start >= 15:
+        migrate(db, 14)
     for version in range(start, CURRENT):
         migrate(db, version)
         compare(db, version + 1)
@@ -141,6 +148,7 @@ for start in range(1, CURRENT):
         assert db.execute('SELECT jpeg FROM order_line_images').fetchone() == (bytes([1, 2]),)
     assert db.execute('SELECT comment FROM order_lines').fetchone() == (None,)
     assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines').fetchone() == ('0', 0)
+    assert db.execute('SELECT count(*) FROM order_problems').fetchone() == (0,)
     db.close()
     print(f'PASS: {start}->{CURRENT}; schemas, amounts, rates, null/zero, legacy costs and empty action marks preserved')
 
@@ -177,8 +185,15 @@ with sqlite3.connect(':memory:') as db:
         VALUES(?,?,'p','Товар',?,1,1,1)""", [('a','complete','5.25'),('b','complete',None),('c','waiting','2')])
     db.execute("INSERT INTO order_line_images VALUES('img','a',0,X'0102')")
     migrate(db, 14)
+    migrate(db, 15)
     compare(db, CURRENT)
     assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines ORDER BY id').fetchall() == [('5.25', 1), (None, 1), ('0', 0)]
     assert db.execute('SELECT receivedPaymentMinor,received,paid FROM orders ORDER BY number').fetchall() == [(500000, 1, 1), (500000, 0, 1)]
     assert db.execute('SELECT jpeg FROM order_line_images').fetchone() == (bytes([1, 2]),)
     print('PASS: v14 receipt migration preserves full, unknown and pending quantities and attachments')
+
+    assert db.execute('SELECT count(*) FROM order_problems').fetchone() == (0,)
+    db.execute("INSERT INTO order_problems VALUES('case','complete','Возврат','',2,2,NULL,'',1)")
+    assert db.execute("SELECT reason,resolvedAt FROM order_problems WHERE orderId='complete'").fetchone() == ('Возврат',None)
+    assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    print('PASS: v15->16 problem register is initially empty and linked to the preserved order')

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.liftzip.orders.app.feature.receipts.ReceiptScreen
+import ru.liftzip.orders.app.feature.control.OrderControlScreen
 import ru.liftzip.orders.app.feature.prices.PricesScreen
 import ru.liftzip.orders.app.feature.prices.ProductDetailScreen
 import ru.liftzip.orders.app.feature.orders.OrdersScreen
@@ -86,6 +89,7 @@ class GroupDetailScreenTest {
     private var newOrderPreview = false
     private var showPrices by mutableStateOf(false)
     private var showReceipt by mutableStateOf(false)
+    private var showControl by mutableStateOf(false)
     private var openedProduct by mutableStateOf<UUID?>(null)
     private var keyboardHasSettled: () -> Boolean = { false }
 
@@ -368,7 +372,7 @@ class GroupDetailScreenTest {
         compose.onNodeWithContentDescription("Очистить поиск").performClick()
         compose.onNodeWithTag("orders-search").performImeAction()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("order-card-3").fetchSemanticsNodes().isNotEmpty() }
-        listOf("Заказы", "Группы", "Приёмка", "История цен").forEachIndexed { index, title ->
+        listOf("Заказы", "Группы", "Приёмка", "Контроль", "История цен").forEachIndexed { index, title ->
             compose.onNodeWithTag("main-tab-$index").performClick().assertIsSelected()
             compose.onNodeWithTag("main-title").assertTextEquals(title)
         }
@@ -439,6 +443,51 @@ class GroupDetailScreenTest {
             compose.onAllNodes(hasTestTag("order-4-RECEIVED") and isOn(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("order-4-RECEIVED", useUnmergedTree = true).assertIsOn()
+    }
+
+    @Test fun controlIssueCanBeOpenedEditedFollowedAndResolved() {
+        showOrder = true
+        showControl = true
+        showScreen(1f)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("control-open") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("control-open").performScrollTo().performClick()
+        compose.onNodeWithTag("control-submit").assertIsNotEnabled()
+        compose.onNodeWithTag("control-reason").performTextReplacement("Возврат товара")
+        compose.onNodeWithTag("control-comment").performTextReplacement("Ожидаю ответ")
+        compose.onNodeWithTag("control-submit").assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { runBlocking { repository.observeActiveProblemOrderIds().first().contains(orderId) } }
+        val problem = runBlocking { repository.observeOrderProblems(orderId).first().single() }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("control-card-${problem.id}").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithTag("control-submit").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithTag("control-card-${problem.id}").assertExists()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("control-list").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("control-tab-badge", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("1", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("control-edit-${problem.id}").performClick()
+        compose.onNodeWithTag("control-comment").performTextReplacement("Возврат отправлен")
+        compose.onNodeWithTag("control-submit").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Возврат отправлен", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        capture("control-screen.png")
+        compose.onNodeWithTag("control-card-${problem.id}").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("order-actions").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(orderId, openedOrder)
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("control-close-${problem.id}").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("control-close-${problem.id}").performClick()
+        compose.onNodeWithTag("control-resolution").performTextReplacement("Деньги возвращены")
+        compose.onNodeWithTag("control-confirm-close").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Нет заказов на контроле").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("control-tab-badge", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("control-resolved").performClick()
+        compose.onNodeWithText("Деньги возвращены").assertExists()
+        capture("control-resolved.png")
+        val restored = runBlocking { repository.observeOrderProblems(orderId).first().single() }
+        org.junit.Assert.assertFalse(restored.active)
+        assertEquals("Возврат товара", restored.reason)
+        assertEquals("Возврат отправлен", restored.comment)
     }
 
     @Test fun compactOrderEditorSupportsDeletion() {
@@ -939,6 +988,12 @@ class GroupDetailScreenTest {
                             if (openedProduct != null) ProductDetailScreen(repository, openedProduct!!,
                                 onBack = { openedProduct = null })
                             else if (showReceipt && !showOrder) ReceiptScreen(repository, onOpenOrder = { openedOrder = it; orderId = it; showOrder = true })
+                            else if (showControl && !showOrder) {
+                                val controlled by remember { repository.observeActiveProblemOrderIds() }.collectAsState(initial = emptySet())
+                                MainScreenScaffold(3, onSelectTab = {}, onSettings = {}, activeProblemCount = controlled.size) {
+                                    OrderControlScreen(repository, onOpenOrder = { openedOrder = it; orderId = it; showOrder = true })
+                                }
+                            }
                             else if (showPrices) PricesScreen(repository, onOpenProduct = { openedProduct = it })
                             else if (showOrder) OrderEditorScreen(repository, ApplicationProvider.getApplicationContext<OrdersApplication>().settings, if (newOrderPreview) null else orderId, onBack = { showOrder = false; showOrders = true })
                             else if (showOrders) MainScreenScaffold(previewTab, onSelectTab = { previewTab = it }, onSettings = {}) {

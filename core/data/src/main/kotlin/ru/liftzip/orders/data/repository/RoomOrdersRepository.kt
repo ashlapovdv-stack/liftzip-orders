@@ -15,6 +15,7 @@ import ru.liftzip.orders.data.database.DeliveryInvoiceEntity
 import ru.liftzip.orders.data.database.DeliveryPaymentEntity
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import ru.liftzip.orders.data.database.AppMetadataEntity
@@ -25,6 +26,7 @@ import ru.liftzip.orders.data.database.OrderCommandEntity
 import ru.liftzip.orders.data.database.OrderEntity
 import ru.liftzip.orders.data.database.OrderLineImageEntity
 import ru.liftzip.orders.data.database.OrderLineEntity
+import ru.liftzip.orders.data.database.OrderProblemEntity
 import ru.liftzip.orders.data.database.OrdersDao
 import ru.liftzip.orders.data.database.OrdersDatabase
 import ru.liftzip.orders.data.database.PriceRecordEntity
@@ -55,6 +57,7 @@ import ru.liftzip.orders.domain.model.Money
 import ru.liftzip.orders.domain.model.OrderDetails
 import ru.liftzip.orders.domain.model.OrderAction
 import ru.liftzip.orders.domain.model.OrderFulfillment
+import ru.liftzip.orders.domain.model.OrderProblem
 import ru.liftzip.orders.domain.model.OrderLineDraft
 import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
@@ -83,6 +86,7 @@ class RoomOrdersRepository(
 ) : OrdersRepository {
 
     private val deliveryDao = database.deliveryDao()
+    private val problemsDao = database.orderProblemsDao()
     private fun DeliveryInvoiceEntity.domain() = DeliveryInvoice(orderId.uuid(), amountMinor?.let(::Money), date?.let(java.time.LocalDate::parse), actualWeight?.decimal(), actualTariff?.decimal(), actualRate?.decimal(), note, revision)
     private fun DeliveryPaymentEntity.domain() = DeliveryPayment(id.uuid(), orderId.uuid(), DeliveryParty.valueOf(party), Money(amountMinor), java.time.LocalDate.parse(date), note, reversalOf?.uuid())
     override fun observeDelivery(orderId: UUID): Flow<DeliveryDetails?> = combine(
@@ -282,6 +286,54 @@ class RoomOrdersRepository(
         }
     }.flowOn(Dispatchers.IO)
 
+    override fun observeOrderProblems(orderId: UUID?): Flow<List<OrderProblem>> =
+        problemsDao.observeProblems(orderId?.toString()).map { rows -> rows.map { it.toDomain() } }.flowOn(Dispatchers.IO)
+
+    override fun observeActiveProblemOrderIds(): Flow<Set<UUID>> =
+        problemsDao.observeActiveOrderIds().map { ids -> ids.map { it.uuid() }.toSet() }.flowOn(Dispatchers.IO)
+
+    override suspend fun saveOrderProblem(orderId: UUID, problemId: UUID, expectedRevision: Long?, reason: String, comment: String) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val cleanReason = reason.trim()
+                val cleanComment = comment.trim()
+                if (cleanReason.isEmpty()) throw DomainValidationException("Укажите причину")
+                if (dao.getOrder(orderId.toString()) == null) throw DomainValidationException("Заказ не найден")
+                val previous = problemsDao.get(problemId.toString())
+                if (expectedRevision == null) {
+                    if (previous != null) {
+                        if (previous.orderId == orderId.toString() && previous.reason == cleanReason && previous.comment == cleanComment) return@withTransaction
+                        throw DomainValidationException("Идентификатор проблемы уже используется")
+                    }
+                    if (problemsDao.activeForOrder(orderId.toString()) != null) throw DomainValidationException("Заказ уже на контроле")
+                    val now = Instant.now().epoch()
+                    problemsDao.insert(OrderProblemEntity(problemId.toString(), orderId.toString(), cleanReason, cleanComment,
+                        now, now, null, "", 1))
+                } else {
+                    val old = previous?.takeIf { it.orderId == orderId.toString() && it.resolvedAt == null }
+                        ?: throw DomainValidationException("Активная проблема не найдена")
+                    if (old.reason == cleanReason && old.comment == cleanComment) return@withTransaction
+                    if (old.revision != expectedRevision) throw DomainValidationException("Проблема изменилась. Откройте её заново")
+                    problemsDao.update(old.copy(reason = cleanReason, comment = cleanComment,
+                        updatedAt = maxOf(Instant.now().epoch(), old.updatedAt), revision = old.revision + 1))
+                }
+            }
+        }
+
+    override suspend fun resolveOrderProblem(problemId: UUID, expectedRevision: Long, resolution: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val old = problemsDao.get(problemId.toString()) ?: throw DomainValidationException("Проблема не найдена")
+            val result = resolution.trim()
+            if (old.resolvedAt != null) {
+                if (old.resolution == result) return@withTransaction
+                throw DomainValidationException("Проблема уже решена")
+            }
+            if (old.revision != expectedRevision) throw DomainValidationException("Проблема изменилась. Откройте её заново")
+            val now = maxOf(Instant.now().epoch(), old.updatedAt)
+            problemsDao.update(old.copy(resolvedAt = now, resolution = result, updatedAt = now, revision = old.revision + 1))
+        }
+    }
+
     override fun observeReceiptPositions(orderId: UUID?): Flow<List<ReceiptPosition>> =
         dao.observeReceiptPositions(orderId?.toString()).map { rows ->
             rows.map { row ->
@@ -397,6 +449,7 @@ class RoomOrdersRepository(
             val before = JsonObject(mapOf(
                 "orderData" to Json.parseToJsonElement(auditJson(old, lines, costs)),
                 "deliveryDraft" to Json.encodeToJsonElement(DeliveryInvoiceEntity.serializer().nullable, invoice),
+                "orderProblems" to Json.encodeToJsonElement(ListSerializer(OrderProblemEntity.serializer()), problemsDao.getForOrder(old.id)),
             ))
             // Preserve numbering even when the highest numbered order is removed.
             dao.putMetadata(AppMetadataEntity("order_number_high_water", (dao.nextOrderNumber() - 1).toString()))

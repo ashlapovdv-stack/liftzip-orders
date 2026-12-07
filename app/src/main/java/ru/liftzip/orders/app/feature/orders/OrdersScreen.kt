@@ -56,13 +56,15 @@ import ru.liftzip.orders.app.ui.OrderStatusBadge
 import ru.liftzip.orders.app.ui.OrderFulfillmentActions
 import ru.liftzip.orders.app.ui.format
 import ru.liftzip.orders.app.ui.formatDate
+import ru.liftzip.orders.app.feature.control.OrderControlBadge
 import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
 import ru.liftzip.orders.domain.repository.OrdersRepository
 import java.util.UUID
 
 @Composable
-fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNewOrder: () -> Unit, onOpenGroup: (UUID) -> Unit) {
+fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNewOrder: () -> Unit, onOpenGroup: (UUID) -> Unit,
+    activeProblemOrderIds: Set<UUID> = emptySet()) {
     val context = LocalContext.current
     val draftStore = remember { GroupDraftStore(context.applicationContext) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -117,7 +119,7 @@ fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNe
                 val order = summary.order
                 val hasDraft = draftsByGroup[order.groupId]?.contains(order.id) == true
                 OrderCard(summary, onClick = { onOpenOrder(order.id) }, onOpenGroup = { onOpenGroup(order.groupId) },
-                    hasDraft = hasDraft)
+                    hasDraft = hasDraft, onControl = order.id in activeProblemOrderIds)
             }
             if (orders.size >= limit) {
                 item { OutlinedButton(onClick = model::showMore, modifier = Modifier.fillMaxWidth()) { Text("Показать ещё") } }
@@ -132,7 +134,7 @@ fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OrderCard(summary: OrderSummary, onClick: () -> Unit, onOpenGroup: () -> Unit, hasDraft: Boolean) {
+private fun OrderCard(summary: OrderSummary, onClick: () -> Unit, onOpenGroup: () -> Unit, hasDraft: Boolean, onControl: Boolean) {
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("order-card-${summary.order.number}"), shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, Color(0xFFD8E1E5))) {
@@ -151,6 +153,7 @@ private fun OrderCard(summary: OrderSummary, onClick: () -> Unit, onOpenGroup: (
                 }
             }
             Text(summary.order.counterparty, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            if (onControl) OrderControlBadge()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Продажа: ${(summary.calculation.priceForDenis?.format() ?: "—").replace(' ', '\u00a0')}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                 Text("Оплата: ${summary.order.receivedPayment.format().replace(' ', '\u00a0')}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)

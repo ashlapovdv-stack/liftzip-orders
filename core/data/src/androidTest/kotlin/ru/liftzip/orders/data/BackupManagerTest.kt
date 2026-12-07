@@ -136,12 +136,13 @@ class BackupManagerTest {
                 val payload = source.getInputStream(source.getEntry("data.json")).bufferedReader()
                     .use { Json.parseToJsonElement(it.readText()).jsonObject }
                 val legacyLines = payload.getValue("lines").jsonArray.map { JsonObject(it.jsonObject - setOf("comment", "receivedQuantity", "receiptComplete")) }
-                val data = JsonObject(payload + ("lines" to JsonArray(legacyLines))).toString().toByteArray()
+                val data = JsonObject((payload - "orderProblems") + ("lines" to JsonArray(legacyLines))).toString().toByteArray()
                 val checksum = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
                 ZipOutputStream(legacy.outputStream()).use { target ->
                     target.putNextEntry(ZipEntry("manifest.json"))
                     target.write(Json.encodeToString(BackupManifest.serializer(), manifest.copy(
                         formatVersion = 1, schemaVersion = 12, dataSha256 = checksum, images = emptyList(), media = emptyList(),
+                        counts = manifest.counts - "orderProblems",
                     )).toByteArray())
                     target.closeEntry()
                     target.putNextEntry(ZipEntry("data.json"))
@@ -205,6 +206,25 @@ class BackupManagerTest {
             manager.importFrom(Uri.fromFile(file))
             assertTrue(repository.observeReceiptPositions(id).first().single().progress.sameValues(partial))
             assertFalse(repository.observeOrder(id).first()!!.order.fulfillment.received)
+        } finally { file.delete() }
+    }
+
+    @Test fun controlHistorySurvivesBackupRestore() = runTest {
+        val orderId = repository.saveOrder(orderCommand("Возврат товара"))
+        val first = UUID.randomUUID()
+        repository.saveOrderProblem(orderId, first, null, "Возврат", "Отправлен продавцу")
+        repository.resolveOrderProblem(first, 1, "Деньги возвращены")
+        val active = UUID.randomUUID()
+        repository.saveOrderProblem(orderId, active, null, "Недостача", "Жду ответ")
+        val expected = repository.observeOrderProblems(orderId).first()
+        val file = File.createTempFile("problem-roundtrip-", ".zip", context.cacheDir)
+        try {
+            val inspection = manager.exportTo(Uri.fromFile(file))
+            assertEquals(2, inspection.counts["orderProblems"])
+            repository.resolveOrderProblem(active, 1, "Получено")
+            manager.importFrom(Uri.fromFile(file))
+            assertEquals(expected, repository.observeOrderProblems(orderId).first())
+            assertEquals(setOf(orderId), repository.observeActiveProblemOrderIds().first())
         } finally { file.delete() }
     }
 

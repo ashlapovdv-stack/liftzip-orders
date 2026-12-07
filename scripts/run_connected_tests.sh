@@ -4,7 +4,7 @@ set -u
 test_status=0
 ./gradlew :core:data:connectedDebugAndroidTest :app:connectedDebugAndroidTest --no-daemon || test_status=$?
 mkdir -p artifacts
-for name in group-table group-completed group-large-font group-inline-large-font groups-list orders-list orders-compact-large-font order-editor-flags order-editor-compact order-editor-summary order-delete-button position-editor formula-order formula-group price-history receipt-screen group-timeout; do
+for name in group-table group-completed group-large-font group-inline-large-font groups-list orders-list orders-compact-large-font order-editor-flags order-editor-compact order-editor-summary order-delete-button position-editor formula-order formula-group price-history receipt-screen control-screen control-resolved group-timeout; do
     adb pull "/sdcard/Download/OrdersTest/$name.png" "artifacts/$name.png" || true
 done
 # Explicitly run the opt-in Taobao network diagnostic only in its isolated PR.

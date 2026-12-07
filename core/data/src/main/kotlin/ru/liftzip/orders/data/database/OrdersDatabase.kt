@@ -13,6 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OrderLineImageEntity::class,
         SettlementGroupEntity::class,
         OrderEntity::class,
+        OrderProblemEntity::class,
         OrderLineEntity::class,
         CostEntryEntity::class,
         PriceRecordEntity::class,
@@ -27,10 +28,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 abstract class OrdersDatabase : RoomDatabase() {
     abstract fun deliveryDao(): DeliveryDao
     abstract fun ordersDao(): OrdersDao
+    abstract fun orderProblemsDao(): OrderProblemsDao
     abstract fun backupDao(): BackupDao
 
     companion object {
-        const val SCHEMA_VERSION = 15
+        const val SCHEMA_VERSION = 16
         const val DATABASE_NAME = "liftzip-orders.db"
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -153,6 +155,13 @@ abstract class OrdersDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS order_problems (id TEXT NOT NULL PRIMARY KEY, orderId TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, openedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, resolvedAt INTEGER, resolution TEXT NOT NULL, revision INTEGER NOT NULL, FOREIGN KEY(orderId) REFERENCES orders(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_order_problems_orderId_resolvedAt ON order_problems(orderId, resolvedAt)")
+            }
+        }
+
         fun create(context: Context, name: String = DATABASE_NAME): OrdersDatabase {
             preserveBeforeMigration(context, name)
             return Room.databaseBuilder(
@@ -160,7 +169,7 @@ abstract class OrdersDatabase : RoomDatabase() {
             OrdersDatabase::class.java,
             name,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
             .addCallback(IntegrityCallback)
             .build()
         }

@@ -133,6 +133,7 @@ import ru.liftzip.orders.app.ui.CostsEditor
 import ru.liftzip.orders.app.ui.EmptyState
 import ru.liftzip.orders.app.ui.PriceSearchViewModel
 import ru.liftzip.orders.app.ui.OrderFulfillmentActions
+import ru.liftzip.orders.app.feature.control.OrderControlSection
 import ru.liftzip.orders.app.feature.mail.GroupDraftStore
 import ru.liftzip.orders.app.feature.mail.OrderDocumentStore
 import androidx.compose.material.icons.filled.AttachFile
@@ -374,6 +375,9 @@ fun OrderEditorScreen(
                             }
                         }
                     }
+                }
+                if (state.loaded) state.orderId?.let { id ->
+                    item(key = "order-control") { OrderControlSection(repository, id, enabled = !state.saving && !state.actionsSaving) }
                 }
                 item { SectionTitle("Товары · ${state.lines.size}") }
                 items(state.lines.size) { index ->
@@ -809,7 +813,7 @@ fun OrderEditorScreen(
     }
 
     if (confirmDeleteOrder) AlertDialog(onDismissRequest = { confirmDeleteOrder = false },
-        title = { Text("Удалить заказ?") }, text = { Text("Заказ, его позиции и цены исчезнут из списков и расчётов. Запись об удалении сохранится в истории.") },
+        title = { Text("Удалить заказ?") }, text = { Text("Заказ, его позиции, цены и записи контроля исчезнут из списков и расчётов. Запись об удалении сохранится в истории.") },
         confirmButton = { TextButton(onClick = { confirmDeleteOrder = false; model.delete(onBack) }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { confirmDeleteOrder = false }) { Text("Отмена") } })
     deleteLineIndex?.takeIf { it in state.lines.indices }?.let { index ->
