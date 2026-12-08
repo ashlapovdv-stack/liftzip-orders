@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowRightAlt
@@ -64,7 +63,7 @@ internal fun OrderStage.groupStageHighlight(): GroupStageHighlight = when (this)
     )
 }
 
-/** All three screens render the same persisted order flags. Null callback means an indicator. */
+/** The financial flags may be edited. Receipt always reflects the receipt screen's persisted state. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun OrderFulfillmentActions(
@@ -96,13 +95,11 @@ internal fun OrderFulfillmentActions(
             val tag = "order-${orderNumber ?: "new"}-$step"
             val partial = step == OrderAction.RECEIVED && receiptState == ReceiptState.PARTIAL
             val toggleState = if (partial) ToggleableState.Indeterminate else ToggleableState(checked)
-            val interaction = if (onAction != null) {
-                if (step == OrderAction.RECEIVED) Modifier.triStateToggleable(
-                    state = toggleState, enabled = enabled, role = Role.Checkbox,
-                    onClick = { onAction(step, !checked) },
-                ) else Modifier.toggleable(
+            val actionCallback = onAction?.takeIf { step != OrderAction.RECEIVED }
+            val interaction = if (actionCallback != null) {
+                Modifier.toggleable(
                     value = checked, enabled = enabled, role = Role.Checkbox,
-                    onValueChange = { onAction(step, it) },
+                    onValueChange = { actionCallback(step, it) },
                 )
             } else Modifier.semantics {
                 role = Role.Checkbox
@@ -111,7 +108,7 @@ internal fun OrderFulfillmentActions(
             val highlight = groupHighlight?.takeIf { it.action == step }
             val checkColor = if (partial) Color(0xFF9C650B) else highlight?.foreground ?: if (twoRows) Color(0xFF76817F) else green
             val cell = layout.then(interaction)
-                .alpha(if (onAction != null && !enabled) 0.45f else 1f)
+                .alpha(if (actionCallback != null && !enabled) 0.45f else 1f)
                 .background(if (partial) Color(0xFFFFEDBE) else highlight?.background ?: Color.Transparent)
                 .testTag(tag)
                 .semantics {

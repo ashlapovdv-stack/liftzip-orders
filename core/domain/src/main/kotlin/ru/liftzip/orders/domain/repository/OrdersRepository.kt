@@ -6,6 +6,7 @@ import ru.liftzip.orders.domain.model.FinishGroupCommand
 import ru.liftzip.orders.domain.model.FinishGroupResult
 import ru.liftzip.orders.domain.model.GroupDetails
 import ru.liftzip.orders.domain.model.GroupSummary
+import ru.liftzip.orders.domain.model.Order
 import ru.liftzip.orders.domain.model.OrderDetails
 import ru.liftzip.orders.domain.model.OrderProblem
 import ru.liftzip.orders.domain.model.OrderSummary
@@ -36,6 +37,7 @@ interface OrdersRepository {
     suspend fun saveOrder(command: SaveOrderCommand): UUID
     suspend fun setOrderAction(orderId: UUID, action: ru.liftzip.orders.domain.model.OrderAction, checked: Boolean)
     fun observeReceiptPositions(orderId: UUID? = null): Flow<List<ReceiptPosition>>
+    fun observeEmptyReceiptOrders(): Flow<List<Order>>
     suspend fun receiptImage(imageId: UUID): ByteArray?
     suspend fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, desired: ReceiptProgress)
     fun observeOrderProblems(orderId: UUID? = null): Flow<List<OrderProblem>>

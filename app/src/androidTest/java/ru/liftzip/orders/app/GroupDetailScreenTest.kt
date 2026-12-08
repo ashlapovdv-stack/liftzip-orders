@@ -266,7 +266,6 @@ class GroupDetailScreenTest {
                 OrderAction.WITHDRAWN to "Получены деньги от Дениса",
                 OrderAction.TRANSFERRED to "Деньги за товар переданы посреднику",
                 OrderAction.PAID to "Оплата товара подтверждена",
-                OrderAction.RECEIVED to "Товар получен",
             )) {
                 val nextAction = hasTestTag("order-${index + 1}-$action") and
                     SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Следующий этап, не отмечено")
@@ -285,12 +284,19 @@ class GroupDetailScreenTest {
                 }
                 compose.waitForIdle()
             }
+            val receivedIndicator = compose.onNodeWithTag("order-${index + 1}-RECEIVED", useUnmergedTree = true)
+            receivedIndicator.assertIsOff().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            compose.onNodeWithTag("order-${index + 1}-RECEIVED-square", useUnmergedTree = true).performTouchInput { click(center) }
+            compose.onNodeWithText("Получение заказа").assertDoesNotExist()
+            receivedIndicator.assertIsOff()
+            updateReceiptThroughRepository(id, true)
+            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("order-${index + 1}-RECEIVED") and isOn(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             if (index == 0) compose.onNodeWithText("1 / 3 выполнено").assertExists()
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Выполнена").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Выполнена").performScrollTo()
         capture("group-completed.png")
-        clickAction("Товар получен")
+        updateReceiptThroughRepository(orderId, false)
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Доставка").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(longTitle).performScrollTo().performClick()
         assertEquals(orderId, openedOrder)
@@ -476,16 +482,71 @@ class GroupDetailScreenTest {
         compose.onNodeWithTag("receipt-position-${position.id}").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Получено 2 / 5", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(position.orderId, openedOrder)
-        compose.onNodeWithTag("line-receipt-mark", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNodeWithTag("line-receipt-mark", useUnmergedTree = true)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+        scrollToEditorField("order-actions")
+        compose.onNodeWithTag("order-4-RECEIVED", useUnmergedTree = true)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, androidx.compose.ui.state.ToggleableState.Indeterminate))
+        compose.onNodeWithTag("order-4-RECEIVED-square", useUnmergedTree = true).performTouchInput { click(center) }
+        compose.onNodeWithText("Получение заказа").assertDoesNotExist()
+        compose.onNodeWithTag("receipt-quantity").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("receipt-search").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("receipt-filter-awaiting").performClick()
+        compose.onNodeWithTag("receipt-search").performTextReplacement("TEST-123")
+        compose.onNodeWithTag("receipt-search").performImeAction()
+        compose.onNodeWithTag("receive-${position.id}").performClick()
         compose.onNodeWithTag("receipt-quantity").assertTextContains("3")
         compose.onNodeWithTag("receipt-quantity-confirm").performClick()
         compose.waitUntil(10_000) {
             runBlocking { repository.observeOrder(position.orderId).first()!!.order.fulfillment.received }
         }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("receive-${position.id}").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("receipt-filter-all").performClick()
+        compose.onNodeWithTag("receive-${position.id}").performClick()
+        compose.onNodeWithText("Исправить приёмку").assertExists()
+        compose.onNodeWithTag("receipt-quantity").performTextReplacement("4")
+        compose.onNodeWithTag("receipt-quantity-confirm").performClick()
         compose.waitUntil(10_000) {
-            compose.onAllNodes(hasTestTag("order-4-RECEIVED") and isOn(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            runBlocking { !repository.observeOrder(position.orderId).first()!!.order.fulfillment.received }
         }
+        compose.onNodeWithTag("receipt-filter-in_delivery").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Осталось 1 из 5 шт.", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("receive-${position.id}").performClick()
+        compose.onNodeWithTag("receipt-quantity").assertTextContains("1")
+        compose.onNodeWithTag("receipt-quantity-confirm").performClick()
+        compose.waitUntil(10_000) { runBlocking { repository.observeOrder(position.orderId).first()!!.order.fulfillment.received } }
+        compose.onNodeWithTag("receipt-filter-all").performClick()
+        compose.onNodeWithTag("receipt-position-${position.id}").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("order-4-RECEIVED") and isOn(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("order-4-RECEIVED", useUnmergedTree = true).assertIsOn()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+    }
+
+    @Test fun emptyFormedOrderCanBeAcceptedAndReopenedOnlyInReceiptScreen() {
+        val id = runBlocking {
+            val empty = repository.saveOrder(SaveOrderCommand(UUID.randomUUID(), date = LocalDate.parse("2026-11-12"),
+                counterparty = "Пустой заказ для приёмки", receivedPayment = BigDecimal.ZERO,
+                costsConfirmed = false, lines = emptyList(), costs = emptyList()))
+            repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), repository.observeOrder(empty).first()!!.group.id))
+            empty
+        }
+        showReceipt = true
+        showScreen(1f)
+        compose.onNodeWithTag("receipt-search").performTextReplacement("Пустой заказ для приёмки")
+        compose.onNodeWithTag("receipt-search").performImeAction()
+        compose.onNodeWithTag("receive-empty-$id").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Получено всё") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Получено всё").performClick()
+        compose.waitUntil(10_000) { runBlocking { repository.observeOrder(id).first()!!.order.fulfillment.received } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("receive-empty-$id").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("receipt-filter-all").performClick()
+        compose.onNodeWithTag("receive-empty-$id").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Снять отметки") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Снять отметки").performClick()
+        compose.onNodeWithText("Сбросить").performClick()
+        compose.waitUntil(10_000) { runBlocking { !repository.observeOrder(id).first()!!.order.fulfillment.received } }
     }
 
     @Test fun controlIssueCanBeOpenedEditedFollowedAndResolved() {
@@ -621,7 +682,9 @@ class GroupDetailScreenTest {
         val formingId = runBlocking { repository.observeOrder(orderId).first()!!.group.id }
         OrderAction.entries.forEach { action ->
             val node = compose.onNodeWithTag("order-4-$action", useUnmergedTree = true)
-            node.assertIsNotEnabled().assertIsOff()
+            if (action == OrderAction.RECEIVED) node.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            else node.assertIsNotEnabled()
+            node.assertIsOff()
             compose.onNodeWithTag("order-4-$action-square", useUnmergedTree = true).performTouchInput { click(center) }
             node.assertIsOff()
         }
@@ -633,18 +696,24 @@ class GroupDetailScreenTest {
         compose.onNodeWithText("Группа №2 →").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Группа №2").fetchSemanticsNodes().isNotEmpty() }
         OrderAction.entries.forEach { action ->
-            compose.onNodeWithTag("order-4-$action", useUnmergedTree = true).assertIsNotEnabled().assertIsOff()
+            val node = compose.onNodeWithTag("order-4-$action", useUnmergedTree = true)
+            if (action == OrderAction.RECEIVED) node.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            else node.assertIsNotEnabled()
+            node.assertIsOff()
             compose.onNodeWithTag("order-4-$action-square", useUnmergedTree = true).performTouchInput { click(center) }
         }
         assertEquals(OrderFulfillment(), runBlocking { repository.observeOrder(orderId).first()!!.order.fulfillment })
         compose.onNodeWithText("Завершить формирование").performScrollTo().performClick()
         compose.onNodeWithText("Завершить", useUnmergedTree = true).performClick()
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.CALCULATING } }
-        for (description in listOf("Получены деньги от Дениса", "Деньги за товар переданы посреднику", "Оплата товара подтверждена", "Товар получен")) {
+        for (description in listOf("Получены деньги от Дениса", "Деньги за товар переданы посреднику", "Оплата товара подтверждена")) {
             clickAction(description, 4)
         }
+        compose.onNodeWithTag("order-4-RECEIVED", useUnmergedTree = true)
+            .assertIsOff().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+        updateReceiptThroughRepository(orderId, true)
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.COMPLETED } }
-        clickAction("Товар получен", 4)
+        updateReceiptThroughRepository(orderId, false)
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.IN_DELIVERY } }
     }
 
@@ -1087,6 +1156,13 @@ class GroupDetailScreenTest {
         }
     }
 
+    private fun updateReceiptThroughRepository(id: UUID, complete: Boolean) = runBlocking {
+        repository.observeReceiptPositions(id).first().forEach { position ->
+            val target = if (complete) position.progress.receivedAll() else position.progress.withReceived(BigDecimal.ZERO)
+            repository.setLineReceipt(position.id, position.progress, target)
+        }
+    }
+
     private fun clickAction(description: String, orderNumber: Int = 1) {
         val node = compose.onNodeWithContentDescription("Заказ №$orderNumber: $description")
         compose.waitUntil(10_000) { !node.fetchSemanticsNode().config.contains(SemanticsProperties.Disabled) }
@@ -1095,15 +1171,8 @@ class GroupDetailScreenTest {
             "Получены деньги от Дениса" -> OrderAction.WITHDRAWN
             "Деньги за товар переданы посреднику" -> OrderAction.TRANSFERRED
             "Оплата товара подтверждена" -> OrderAction.PAID
-            else -> OrderAction.RECEIVED
+            else -> error("Only financial actions are interactive in orders and groups")
         }
-        val wasReceived = action == OrderAction.RECEIVED && node.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] == androidx.compose.ui.state.ToggleableState.On
         compose.onNodeWithTag("order-$orderNumber-$action-square", useUnmergedTree = true).performTouchInput { click(center) }
-        if (action == OrderAction.RECEIVED) {
-            val button = if (wasReceived) "Снять отметки" else "Получено всё"
-            compose.waitUntil(10_000) { compose.onAllNodes(hasText(button) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(button).assertIsEnabled().performClick()
-            if (wasReceived) compose.onNodeWithText("Сбросить").performClick()
-        }
     }
 }

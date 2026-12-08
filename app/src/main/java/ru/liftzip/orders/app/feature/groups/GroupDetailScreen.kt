@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import ru.liftzip.orders.app.feature.receipts.OrderReceiptDialog
 import ru.liftzip.orders.app.ui.GroupDetailViewModel
 import ru.liftzip.orders.app.ui.GroupStageHighlight
 import ru.liftzip.orders.app.ui.OrderFulfillmentActions
@@ -106,7 +105,6 @@ fun GroupDetailScreen(
     val busy by model.busy.collectAsState()
     val message by model.message.collectAsState()
     var confirmFinish by remember { mutableStateOf(false) }
-    var receiptOrder by remember { mutableStateOf<UUID?>(null) }
     var showTransfer by rememberSaveable(groupId) { mutableStateOf(false) }
 
     // Read the snapshot during composition, rather than only inside the lazy item builder.
@@ -143,8 +141,7 @@ fun GroupDetailScreen(
                     }
                     GroupTotals(current)
                     GroupOrdersTable(current, busy, onOpenOrder) { id, action, checked ->
-                        if (action == OrderAction.RECEIVED) receiptOrder = id
-                        else model.setAction(id, action, checked)
+                        model.setAction(id, action, checked)
                     }
                 }
                 if (current.summary.group.state == GroupState.FORMING) {
@@ -165,10 +162,6 @@ fun GroupDetailScreen(
         }
     }
 
-    receiptOrder?.let { id ->
-        val alreadyReceived = current?.orders?.firstOrNull { it.order.id == id }?.order?.fulfillment?.received == true
-        OrderReceiptDialog(repository, id, alreadyReceived, onDismiss = { receiptOrder = null })
-    }
     if (showTransfer && current != null) {
         val groups by model.groups.collectAsState()
         GroupTransferDialog(current, groups, onDismiss = { showTransfer = false }) { orders, destination ->

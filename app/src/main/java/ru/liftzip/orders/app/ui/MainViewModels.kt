@@ -19,6 +19,7 @@ import ru.liftzip.orders.data.backup.BackupInspection
 import ru.liftzip.orders.data.backup.BackupManager
 import ru.liftzip.orders.domain.model.GroupDetails
 import ru.liftzip.orders.domain.model.GroupSummary
+import ru.liftzip.orders.domain.model.OrderAction
 import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
 import ru.liftzip.orders.domain.model.Product
@@ -82,8 +83,8 @@ class GroupDetailViewModel(
     val message = _message.asStateFlow()
     private var finishCommandId = UUID.randomUUID()
 
-    fun setAction(orderId: UUID, action: ru.liftzip.orders.domain.model.OrderAction, checked: Boolean) {
-        if (_busy.value) return
+    fun setAction(orderId: UUID, action: OrderAction, checked: Boolean) {
+        if (_busy.value || action == OrderAction.RECEIVED) return
         _busy.value = true
         viewModelScope.launch {
             try {

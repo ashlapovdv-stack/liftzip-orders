@@ -47,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -60,7 +61,9 @@ import ru.liftzip.orders.app.ui.rememberLoaded
 import ru.liftzip.orders.domain.calculation.ReceiptCalculator
 import ru.liftzip.orders.domain.calculation.ReceiptSummary
 import ru.liftzip.orders.domain.model.DomainValidationException
+import ru.liftzip.orders.domain.model.Order
 import ru.liftzip.orders.domain.model.OrderAction
+import ru.liftzip.orders.domain.model.OrderStage
 import ru.liftzip.orders.domain.model.ReceiptPosition
 import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.ReceiptState
@@ -72,7 +75,11 @@ private val PartialForeground = Color(0xFF79510A)
 private val ReceivedBackground = Color(0xFFD9F0E3)
 private val ReceivedForeground = Color(0xFF17613B)
 
-private data class ReceiptSnapshot(val positions: List<ReceiptPosition>, val summary: ReceiptSummary)
+private data class ReceiptSnapshot(
+    val positions: List<ReceiptPosition>,
+    val summary: ReceiptSummary,
+    val emptyOrders: List<Order> = emptyList(),
+)
 
 private enum class ReceiptFilter(val label: String) {
     AWAITING("Ожидаются"), IN_DELIVERY("В пути"), ALL("Все")
@@ -82,8 +89,14 @@ private class ReceiptViewModel(
     private val repository: OrdersRepository,
     orderId: UUID? = null,
 ) : ViewModel() {
-    val snapshot = repository.observeReceiptPositions(orderId)
-        .map { positions -> ReceiptSnapshot(positions, ReceiptCalculator.summarize(positions)) }
+    private val positions = repository.observeReceiptPositions(orderId)
+    val snapshot = (if (orderId == null) {
+        combine(positions, repository.observeEmptyReceiptOrders()) { items, emptyOrders ->
+            ReceiptSnapshot(items, ReceiptCalculator.summarize(items), emptyOrders)
+        }
+    } else {
+        positions.map { items -> ReceiptSnapshot(items, ReceiptCalculator.summarize(items)) }
+    })
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null as ReceiptSnapshot?)
     private val _busy = MutableStateFlow(false)
@@ -131,6 +144,7 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(ReceiptFilter.AWAITING) }
     var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
+    var acceptingEmptyOrder by remember { mutableStateOf<Order?>(null) }
     val filtered = remember(positions, query, filter) {
         val needle = query.trim().lowercase()
         positions.orEmpty().filter { position ->
@@ -142,6 +156,18 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
             matchesFilter &&
                 listOf(position.name, position.article.orEmpty(), position.orderTitle, position.orderNumber.toString())
                     .any { it.lowercase().contains(needle) }
+        }
+    }
+    val emptyOrders = snapshot?.emptyOrders.orEmpty()
+    val filteredEmptyOrders = remember(emptyOrders, query, filter) {
+        val needle = query.trim().lowercase()
+        emptyOrders.filter { order ->
+            val matchesFilter = when (filter) {
+                ReceiptFilter.AWAITING -> !order.fulfillment.received
+                ReceiptFilter.IN_DELIVERY -> order.fulfillment.stage == OrderStage.IN_DELIVERY
+                ReceiptFilter.ALL -> true
+            }
+            matchesFilter && listOf(order.counterparty, order.number.toString()).any { it.lowercase().contains(needle) }
         }
     }
     val focusManager = LocalFocusManager.current
@@ -166,7 +192,7 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
             }
         }
         if (positions == null) Text("Загрузка…", Modifier.padding(8.dp))
-        else if (filtered.isEmpty()) EmptyState(when {
+        else if (filtered.isEmpty() && filteredEmptyOrders.isEmpty()) EmptyState(when {
             query.isNotBlank() || filter == ReceiptFilter.ALL -> "Товары не найдены"
             filter == ReceiptFilter.IN_DELIVERY -> "Нет товаров в пути"
             else -> "Нет ожидаемых товаров"
@@ -180,6 +206,10 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
                 ReceiptTile(repository, position, enabled = !busy,
                     onOpen = { onOpenOrder(position.orderId) }, onReceive = { accepting = position })
             }
+            items(filteredEmptyOrders, key = { "empty-${it.id}" }) { order ->
+                EmptyReceiptOrderTile(order, enabled = !busy, onOpen = { onOpenOrder(order.id) },
+                    onReceive = { acceptingEmptyOrder = order })
+            }
         }
     }
     accepting?.let { position ->
@@ -187,6 +217,9 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
             model.setReceipt(position, target)
             accepting = null
         }
+    }
+    acceptingEmptyOrder?.let { order ->
+        OrderReceiptDialog(repository, order.id, order.fulfillment.received, onDismiss = { acceptingEmptyOrder = null })
     }
     error?.let { ReceiptError(it, model::clearError) }
 }
@@ -279,6 +312,33 @@ private fun ReceiptTile(
     }
 }
 
+/** Previously saved orders without lines still have a valid whole-order receipt state. */
+@Composable
+private fun EmptyReceiptOrderTile(order: Order, enabled: Boolean, onOpen: () -> Unit, onReceive: () -> Unit) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().testTag("receipt-empty-${order.id}").clickable(onClick = onOpen),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(order.counterparty.ifBlank { "Заказ №${order.number}" }, style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Text("Заказ №${order.number} · Без позиций", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (order.fulfillment.received) "Получено" else "Ожидается", style = MaterialTheme.typography.bodySmall,
+                    color = if (order.fulfillment.received) ReceivedForeground else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            FilledTonalButton(onClick = onReceive, enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("receive-empty-${order.id}")) {
+                Text(if (order.fulfillment.received) "Исправить" else "Принять", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReceiptThumbnail(repository: OrdersRepository, imageId: UUID?) {
     val bitmap by rememberLoaded<ImageBitmap?>(null, imageId) {
@@ -319,7 +379,7 @@ private fun ReceiptProgress.foreground() = when (state) {
 }
 
 @Composable
-internal fun LineReceiptMark(progress: ReceiptProgress, enabled: Boolean, onClick: () -> Unit) {
+internal fun LineReceiptMark(progress: ReceiptProgress, enabled: Boolean = true, onClick: (() -> Unit)? = null) {
     val state = when (progress.state) {
         ReceiptState.NONE -> ToggleableState.Off
         ReceiptState.PARTIAL -> ToggleableState.Indeterminate
@@ -331,9 +391,11 @@ internal fun LineReceiptMark(progress: ReceiptProgress, enabled: Boolean, onClic
         ReceiptState.COMPLETE -> ReceivedBackground
     }
     val color = progress.foreground()
+    val interaction = if (onClick == null) Modifier
+        else Modifier.triStateToggleable(state, enabled = enabled, role = Role.Checkbox, onClick = onClick)
     Surface(shape = RoundedCornerShape(8.dp), color = background) {
         Row(Modifier.testTag("line-receipt-mark")
-            .triStateToggleable(state, enabled = enabled, role = Role.Checkbox, onClick = onClick)
+            .then(interaction)
             .semantics { stateDescription = when (progress.state) {
                 ReceiptState.NONE -> "Ожидается"
                 ReceiptState.PARTIAL -> "Получено частично"
@@ -355,7 +417,7 @@ internal fun LineReceiptMark(progress: ReceiptProgress, enabled: Boolean, onClic
 }
 
 @Composable
-internal fun ReceiptQuantityDialog(
+private fun ReceiptQuantityDialog(
     name: String,
     progress: ReceiptProgress,
     onDismiss: () -> Unit,
@@ -412,7 +474,7 @@ internal fun ReceiptQuantityDialog(
 }
 
 @Composable
-internal fun OrderReceiptDialog(repository: OrdersRepository, orderId: UUID, alreadyReceived: Boolean, onDismiss: () -> Unit) {
+private fun OrderReceiptDialog(repository: OrdersRepository, orderId: UUID, alreadyReceived: Boolean, onDismiss: () -> Unit) {
     val model = viewModel<ReceiptViewModel>(key = "order-receipt-$orderId",
         factory = viewModelFactory { initializer { ReceiptViewModel(repository, orderId) } })
     val snapshot by model.snapshot.collectAsState()
@@ -452,7 +514,8 @@ internal fun OrderReceiptDialog(repository: OrdersRepository, orderId: UUID, alr
     } }
     if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
         title = { Text("Снять отметки получения?") },
-        text = { Text("Полученное количество каждой позиции заказа станет нулевым.") },
+        text = { Text(if (current.isNullOrEmpty()) "Общая отметка получения будет снята."
+            else "Полученное количество каждой позиции заказа станет нулевым.") },
         confirmButton = { TextButton(enabled = !busy, onClick = { confirmReset = false; model.setAll(orderId, false, onDismiss) }) { Text("Сбросить") } },
         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Отмена") } })
     error?.let { ReceiptError(it, model::clearError) }

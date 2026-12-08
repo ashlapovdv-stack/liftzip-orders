@@ -3,10 +3,6 @@ package ru.liftzip.orders.app.feature.orders
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.safeDrawingPadding
 import ru.liftzip.orders.app.feature.receipts.LineReceiptMark
-import ru.liftzip.orders.app.feature.receipts.OrderReceiptDialog
-import ru.liftzip.orders.app.feature.receipts.ReceiptQuantityDialog
-import ru.liftzip.orders.domain.model.OrderAction
-import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.orderReceiptState
 import ru.liftzip.orders.app.ui.keepVisibleWithKeyboard
 import ru.liftzip.orders.app.ui.rememberLoaded
@@ -239,22 +235,11 @@ fun OrderEditorScreen(
     var browserLink by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var resolveJob by remember { mutableStateOf<Job?>(null) }
     var editingLine by remember { mutableStateOf<Int?>(null) }
-    var orderReceiptOpen by remember { mutableStateOf(false) }
-    var receiptLine by remember { mutableStateOf<Triple<UUID, String, ReceiptProgress>?>(null) }
     var catalogLine by remember { mutableStateOf<UUID?>(null) }
     var historyExpanded by remember { mutableStateOf(false) }
     var confirmDeleteOrder by remember { mutableStateOf(false) }
     var deleteLineIndex by remember { mutableStateOf<Int?>(null) }
 
-    if (orderReceiptOpen && orderId != null) {
-        OrderReceiptDialog(repository, orderId, state.fulfillment.received, onDismiss = { orderReceiptOpen = false })
-    }
-    receiptLine?.let { (id, name, progress) ->
-        ReceiptQuantityDialog(name, progress, onDismiss = { receiptLine = null }) { target ->
-            model.setLineReceipt(id, progress, target)
-            receiptLine = null
-        }
-    }
 
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -359,10 +344,7 @@ fun OrderEditorScreen(
                                     enabled = state.loaded && state.orderId != null && state.salesLocked && !state.saving && !state.actionsSaving,
                                     captionStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.sp),
                                     receiptState = orderReceiptState(state.fulfillment.received, state.receipts.values),
-                                    onAction = { action, checked ->
-                                        if (action == OrderAction.RECEIVED) orderReceiptOpen = true
-                                        else model.setAction(action, checked)
-                                    })
+                                    onAction = model::setAction)
                             }
                             AppTextField(state.orderRate, { value -> model.update { it.copy(orderRate = value) } },
                                 "Курс, ₽/¥", modifier = Modifier.width(96.dp), error = state.errors["orderRate"], decimal = true)
@@ -390,9 +372,7 @@ fun OrderEditorScreen(
                                 Text("${line.quantity} × ${line.salePrice.ifBlank { "—" }} ₽", style = MaterialTheme.typography.bodySmall)
                                 val receipt = line.id?.let { state.receipts[it] }
                                 if (receipt != null && (state.salesLocked || receipt.state != ru.liftzip.orders.domain.model.ReceiptState.NONE)) {
-                                    LineReceiptMark(receipt, state.loaded && state.salesLocked && !state.saving && !state.actionsSaving) {
-                                        receiptLine = Triple(requireNotNull(line.id), line.name, receipt)
-                                    }
+                                    LineReceiptMark(receipt)
                                 }
                                 if (state.errors.keys.any { it.startsWith("line_${index}_") }) Text("Проверьте поля позиции", color = MaterialTheme.colorScheme.error)
                             }

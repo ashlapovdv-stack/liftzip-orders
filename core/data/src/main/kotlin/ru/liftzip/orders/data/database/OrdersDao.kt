@@ -129,6 +129,14 @@ interface OrdersDao {
     """)
     fun observeReceiptPositions(orderId: String?): Flow<List<ReceiptPositionRow>>
 
+    @Query("""
+        SELECT o.* FROM orders o JOIN settlement_groups g ON g.id = o.groupId
+        WHERE (g.state != 'FORMING' OR o.carriedForward = 1)
+            AND NOT EXISTS (SELECT 1 FROM order_lines l WHERE l.orderId = o.id)
+        ORDER BY o.date DESC, o.number DESC
+    """)
+    fun observeEmptyReceiptOrders(): Flow<List<OrderEntity>>
+
     @Query("SELECT jpeg FROM order_line_images WHERE id = :id")
     suspend fun receiptImage(id: String): ByteArray?
 

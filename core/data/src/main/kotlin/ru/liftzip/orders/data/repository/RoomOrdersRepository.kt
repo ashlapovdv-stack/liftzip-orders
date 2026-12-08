@@ -356,6 +356,9 @@ class RoomOrdersRepository(
         dao.receiptImage(imageId.toString())
     }
 
+    override fun observeEmptyReceiptOrders() = dao.observeEmptyReceiptOrders()
+        .map { orders -> orders.map { it.toDomain() } }.flowOn(Dispatchers.IO)
+
     override suspend fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, desired: ReceiptProgress) =
         withContext(Dispatchers.IO) {
             database.withTransaction {

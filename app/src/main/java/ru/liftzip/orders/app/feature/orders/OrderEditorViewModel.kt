@@ -194,22 +194,15 @@ class OrderEditorViewModel(
         }
     }
 
-    fun setAction(action: OrderAction, checked: Boolean) = changeFulfillment { id ->
-        repository.setOrderAction(id, action, checked)
-    }
-
-    fun setLineReceipt(lineId: UUID, expected: ReceiptProgress, target: ReceiptProgress) = changeFulfillment {
-        repository.setLineReceipt(lineId, expected, target)
-    }
-
-    private fun changeFulfillment(operation: suspend (UUID) -> Unit) {
+    fun setAction(action: OrderAction, checked: Boolean) {
+        if (action == OrderAction.RECEIVED) return
         val current = _state.value
         if (!current.loaded || !current.salesLocked || current.saving || current.actionsSaving) return
         val id = current.orderId ?: return
         _state.update { it.copy(actionsSaving = true, generalError = null) }
         viewModelScope.launch {
             try {
-                operation(id)
+                repository.setOrderAction(id, action, checked)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
