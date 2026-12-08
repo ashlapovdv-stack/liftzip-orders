@@ -60,6 +60,7 @@ import ru.liftzip.orders.app.feature.orders.OrdersScreen
 import ru.liftzip.orders.app.feature.orders.OrderEditorScreen
 import ru.liftzip.orders.app.feature.groups.GroupsScreen
 import ru.liftzip.orders.app.feature.groups.GroupDetailScreen
+import ru.liftzip.orders.app.feature.mail.GroupDraftStore
 import ru.liftzip.orders.app.ui.MainScreenScaffold
 import ru.liftzip.orders.app.ui.OrdersTheme
 import ru.liftzip.orders.app.ui.format
@@ -151,6 +152,48 @@ class GroupDetailScreenTest {
         title.performTouchInput { click(center) }
         assertEquals(orderId, openedOrder)
         assertEquals(secondTitle, clipboardText())
+    }
+
+    @Test fun transferFromGroupDialogCompletesSourceAndKeepsSavedDraft() {
+        val movedOrder = orderIds.last()
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val store = GroupDraftStore(context)
+        val target = runBlocking {
+            orderIds.take(2).forEach { id -> OrderAction.entries.forEach { repository.setOrderAction(id, it, true) } }
+            repository.setOrderAction(movedOrder, OrderAction.WITHDRAWN, true)
+            val details = repository.observeOrder(movedOrder).first()!!
+            store.createIfAbsent(details)
+            store.update(groupId, movedOrder, "test@example.invalid", "Тема сохранённого письма", "Ручная правка")
+            repository.observeGroups().first().single { it.group.state == GroupState.FORMING }.group
+        }
+        try {
+            showScreen(1f)
+            compose.onNodeWithTag("group-transfer").performClick()
+            compose.onNodeWithTag("transfer-confirm").assertIsNotEnabled()
+            compose.onNodeWithTag("transfer-order-1").assertDoesNotExist()
+            compose.onNodeWithTag("transfer-order-3").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("transfer-target-${target.number}").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("transfer-target-${target.number}").assertIsSelected()
+            compose.onNodeWithTag("transfer-confirm").assertIsEnabled().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Заказ перенесён в группу №${target.number}").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Понятно").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Выполнена").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("420 000 ₽", summaryText("Д"))
+            assertEquals("210 000 ₽", summaryText("К"))
+            compose.onNodeWithText("Заказ 12.11 комплектующие").assertDoesNotExist()
+            val moved = runBlocking { repository.observeOrder(movedOrder).first()!! }
+            assertEquals(target.id, moved.group.id)
+            org.junit.Assert.assertTrue(moved.order.fulfillment.withdrawn)
+            assertEquals("Ручная правка", store.get(target.id, movedOrder)!!.body)
+            org.junit.Assert.assertTrue(movedOrder in store.draftOrderIds())
+            store.update(target.id, movedOrder, "test@example.invalid", "Обновлённая тема", "Новая правка")
+            assertEquals("Новая правка", store.get(target.id, movedOrder)!!.body)
+            org.junit.Assert.assertFalse(File(context.filesDir, "mail_drafts/${target.id}/$movedOrder.json").exists())
+        } finally {
+            File(context.filesDir, "mail_drafts/$groupId").deleteRecursively()
+        }
     }
 
     @Test fun longPressCopiesNameInLockedOrderEditor() {

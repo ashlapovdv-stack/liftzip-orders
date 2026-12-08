@@ -146,7 +146,6 @@ import ru.liftzip.orders.app.ui.label
 import ru.liftzip.orders.app.ui.formatDate
 import ru.liftzip.orders.app.ui.formatDateTime
 import ru.liftzip.orders.domain.model.Currency
-import ru.liftzip.orders.domain.model.GroupState
 import ru.liftzip.orders.domain.repository.OrdersRepository
 import java.time.Instant
 import java.time.LocalDate
@@ -357,7 +356,7 @@ fun OrderEditorScreen(
                             Box(Modifier.weight(1f)) {
                                 OrderFulfillmentActions(state.orderNumber, state.fulfillment,
                                     mailDraftCreated = hasMailDraft,
-                                    enabled = state.loaded && state.orderId != null && state.groupState != GroupState.FORMING && !state.saving && !state.actionsSaving,
+                                    enabled = state.loaded && state.orderId != null && state.salesLocked && !state.saving && !state.actionsSaving,
                                     captionStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.sp),
                                     receiptState = orderReceiptState(state.fulfillment.received, state.receipts.values),
                                     onAction = { action, checked ->

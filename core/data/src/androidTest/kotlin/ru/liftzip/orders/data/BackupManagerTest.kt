@@ -163,6 +163,43 @@ class BackupManagerTest {
         }
     }
 
+    @Test fun transferredOrderRetainsItsSavedDraftAndReceiptEligibilityAfterRestore() = runTest {
+        val remaining = repository.saveOrder(orderCommand("Остаётся"))
+        val id = repository.saveOrder(orderCommand("Переносится"))
+        val source = repository.observeOrder(remaining).first()!!.group.id
+        val destination = repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), source)).nextGroupId
+        repository.setOrderAction(id, OrderAction.WITHDRAWN, true)
+        val generation = "$id-${UUID.randomUUID()}"
+        val draft = File(context.filesDir, "mail_drafts/$source/$id.json").apply {
+            parentFile!!.mkdirs()
+            writeText("""{"orderId":"$id","subject":"Сохранённая тема","recipient":"","body":"Ручная правка","count":1,"generation":"$generation"}""")
+        }
+        val photo = File(draft.parentFile, "$generation/1.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3, 4))
+        }
+        val archive = File.createTempFile("transfer-orders-", ".zip", context.cacheDir)
+        try {
+            repository.transferOrders(source, setOf(id), destination)
+            manager.exportTo(Uri.fromFile(archive))
+            draft.delete()
+            photo.delete()
+            manager.importFrom(Uri.fromFile(archive))
+            val restored = repository.observeOrder(id).first()!!
+            assertEquals(destination, restored.group.id)
+            assertTrue(restored.order.carriedForward)
+            assertTrue(restored.order.fulfillment.withdrawn)
+            assertEquals(GroupState.FORMING, restored.group.state)
+            assertEquals(id, repository.observeReceiptPositions(id).first().single().orderId)
+            assertTrue(draft.readText().contains("Ручная правка"))
+            assertTrue(photo.readBytes().contentEquals(byteArrayOf(1, 2, 3, 4)))
+        } finally {
+            archive.delete()
+            draft.delete()
+            photo.parentFile?.deleteRecursively()
+        }
+    }
+
     @Test fun corruptAndNewerArchivesLeaveCurrentDataUntouched() = runTest {
         val orderId = repository.saveOrder(orderCommand("Сохранить"))
         val valid = File(context.cacheDir, "valid.zip")

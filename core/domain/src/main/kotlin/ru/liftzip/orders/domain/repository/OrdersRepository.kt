@@ -16,6 +16,7 @@ import ru.liftzip.orders.domain.model.ReceiptPosition
 import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.SaveGroupCostsCommand
 import ru.liftzip.orders.domain.model.SaveOrderCommand
+import ru.liftzip.orders.domain.model.SettlementGroup
 import java.util.UUID
 
 interface OrdersRepository {
@@ -43,4 +44,6 @@ interface OrdersRepository {
     suspend fun resolveOrderProblem(problemId: UUID, expectedRevision: Long, resolution: String)
     suspend fun saveGroupCosts(command: SaveGroupCostsCommand)
     suspend fun finishGroup(command: FinishGroupCommand): FinishGroupResult
+    /** A null destination finishes the forming source group and creates its successor. */
+    suspend fun transferOrders(sourceGroupId: UUID, orderIds: Set<UUID>, destinationGroupId: UUID?): SettlementGroup
 }

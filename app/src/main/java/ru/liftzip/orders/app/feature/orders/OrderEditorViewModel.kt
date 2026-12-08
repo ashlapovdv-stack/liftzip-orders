@@ -90,6 +90,7 @@ data class OrderEditorState(
     val groupId: UUID? = null,
     val groupNumber: Long? = null,
     val groupState: GroupState = GroupState.FORMING,
+    val carriedForward: Boolean = false,
     val fulfillment: OrderFulfillment = OrderFulfillment(),
     val receipts: Map<UUID, ReceiptProgress> = emptyMap(),
     val actionsSaving: Boolean = false,
@@ -114,7 +115,7 @@ data class OrderEditorState(
     val errors: Map<String, String> = emptyMap(),
     val generalError: String? = null,
 ) {
-    val salesLocked: Boolean = groupState != GroupState.FORMING
+    val salesLocked: Boolean = carriedForward || groupState != GroupState.FORMING
 }
 
 class OrderEditorViewModel(
@@ -156,12 +157,13 @@ class OrderEditorViewModel(
                         _state.update { it.copy(fulfillment = details.order.fulfillment,
                             receipts = details.lines.associate { line -> line.id to line.receipt },
                             groupId = details.group.id, groupNumber = details.group.number,
-                            groupState = details.group.state, history = details.history) }
+                            groupState = details.group.state, carriedForward = details.order.carriedForward, history = details.history) }
                     } else {
                         _state.update {
                             OrderEditorState(
                                 loaded = true, orderId = details.order.id, orderNumber = details.order.number,
                                 groupId = details.group.id, groupNumber = details.group.number, groupState = details.group.state,
+                                carriedForward = details.order.carriedForward,
                                 fulfillment = details.order.fulfillment,
                                 receipts = details.lines.associate { line -> line.id to line.receipt },
                                 createdAt = details.order.createdAt, date = details.order.date, counterparty = details.order.counterparty,
@@ -202,7 +204,7 @@ class OrderEditorViewModel(
 
     private fun changeFulfillment(operation: suspend (UUID) -> Unit) {
         val current = _state.value
-        if (!current.loaded || current.groupState == GroupState.FORMING || current.saving || current.actionsSaving) return
+        if (!current.loaded || !current.salesLocked || current.saving || current.actionsSaving) return
         val id = current.orderId ?: return
         _state.update { it.copy(actionsSaving = true, generalError = null) }
         viewModelScope.launch {

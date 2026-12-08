@@ -65,6 +65,8 @@ def compare(db, version):
         expected.execute('CREATE TABLE order_problems (id TEXT NOT NULL PRIMARY KEY, orderId TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, openedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, resolvedAt INTEGER, resolution TEXT NOT NULL, revision INTEGER NOT NULL, FOREIGN KEY(orderId) REFERENCES orders(id) ON UPDATE NO ACTION ON DELETE CASCADE)')
         expected.execute('CREATE INDEX index_order_problems_orderId_resolvedAt ON order_problems(orderId, resolvedAt)')
         extra_tables.append({'tableName': 'order_problems'})
+    if version >= 17:
+        expected.execute('ALTER TABLE orders ADD COLUMN carriedForward INTEGER NOT NULL DEFAULT 0')
     for table in definition['entities'] + extra_tables:
         name = table['tableName']
         for pragma in ('table_info', 'foreign_key_list'):
@@ -129,6 +131,8 @@ for start in range(1, CURRENT):
         migrate(db, 13)
     if start >= 15:
         migrate(db, 14)
+    if start >= 16:
+        migrate(db, 15)
     for version in range(start, CURRENT):
         migrate(db, version)
         compare(db, version + 1)
@@ -138,6 +142,7 @@ for start in range(1, CURRENT):
     assert db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='settlement_groups_one_forming_update'").fetchone()
     assert db.execute('SELECT receivedPaymentMinor,comment FROM orders').fetchone() == (500000, 'original')
     assert db.execute('SELECT withdrawn,transferred,paid,received FROM orders').fetchone() == (0, 0, 0, 0)
+    assert db.execute('SELECT carriedForward FROM orders').fetchone() == (0,)
     assert db.execute('SELECT orderRate FROM orders').fetchone() == (('13.25' if start >= 3 else None),)
     assert db.execute('SELECT manualDeliveryPriceMinor FROM orders').fetchone() == ((0 if start >= 4 else None),)
     assert db.execute("SELECT amount FROM cost_entries WHERE id='legacy-delivery'").fetchone() == ('350',)
@@ -186,7 +191,7 @@ with sqlite3.connect(':memory:') as db:
     db.execute("INSERT INTO order_line_images VALUES('img','a',0,X'0102')")
     migrate(db, 14)
     migrate(db, 15)
-    compare(db, CURRENT)
+    compare(db, 16)
     assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines ORDER BY id').fetchall() == [('5.25', 1), (None, 1), ('0', 0)]
     assert db.execute('SELECT receivedPaymentMinor,received,paid FROM orders ORDER BY number').fetchall() == [(500000, 1, 1), (500000, 0, 1)]
     assert db.execute('SELECT jpeg FROM order_line_images').fetchone() == (bytes([1, 2]),)
@@ -197,3 +202,9 @@ with sqlite3.connect(':memory:') as db:
     assert db.execute("SELECT reason,resolvedAt FROM order_problems WHERE orderId='complete'").fetchone() == ('Возврат',None)
     assert not db.execute('PRAGMA foreign_key_check').fetchall()
     print('PASS: v15->16 problem register is initially empty and linked to the preserved order')
+    migrate(db, 16)
+    compare(db, CURRENT)
+    assert db.execute('SELECT carriedForward FROM orders ORDER BY number').fetchall() == [(0,), (0,)]
+    assert db.execute('SELECT receivedQuantity,receiptComplete FROM order_lines ORDER BY id').fetchall() == [('5.25', 1), (None, 1), ('0', 0)]
+    assert db.execute("SELECT reason,resolvedAt FROM order_problems WHERE orderId='complete'").fetchone() == ('Возврат', None)
+    print('PASS: v16->17 retains receipts and control history with transfer flag initialized to false')

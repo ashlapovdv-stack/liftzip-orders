@@ -70,6 +70,7 @@ import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.orderReceiptState
 import ru.liftzip.orders.domain.model.SaveGroupCostsCommand
 import ru.liftzip.orders.domain.model.SaveOrderCommand
+import ru.liftzip.orders.domain.model.SettlementGroup
 import ru.liftzip.orders.domain.repository.OrdersRepository
 import java.math.BigDecimal
 import java.time.Instant
@@ -361,7 +362,7 @@ class RoomOrdersRepository(
                 val line = dao.getOrderLine(lineId.toString()) ?: throw DomainValidationException("Позиция не найдена")
                 val order = dao.getOrder(line.orderId) ?: throw DomainValidationException("Заказ не найден")
                 val group = dao.getGroup(order.groupId) ?: throw DomainValidationException("Группа не найдена")
-                if (group.state == GroupState.FORMING.name) throw DomainValidationException("Сначала завершите формирование группы")
+                if (!order.toDomain().isFormed(GroupState.valueOf(group.state))) throw DomainValidationException("Сначала завершите формирование группы")
                 val current = line.toDomain().receipt
                 val updated = current.withReceived(desired.received, desired.complete)
                 if (!updated.sameValues(desired)) throw DomainValidationException("Некорректное количество приёмки")
@@ -391,10 +392,10 @@ class RoomOrdersRepository(
         return true
     }
 
-    private suspend fun updateGroupProgress(group: SettlementGroupEntity, now: Instant) {
-        if (group.state == GroupState.FORMING.name) return
-        val state = groupProgressState(dao.getGroupOrders(group.id).map { it.toDomain().fulfillment })
-        if (state.name != group.state) dao.updateGroup(group.copy(
+    private suspend fun updateGroupProgress(group: SettlementGroupEntity, now: Instant, membershipChanged: Boolean = false) {
+        val state = if (group.state == GroupState.FORMING.name) GroupState.FORMING
+        else groupProgressState(dao.getGroupOrders(group.id).map { it.toDomain().fulfillment })
+        if (state.name != group.state || membershipChanged) dao.updateGroup(group.copy(
             state = state.name, updatedAt = now.epoch(), revision = group.revision + 1,
         ))
     }
@@ -407,7 +408,7 @@ class RoomOrdersRepository(
         database.withTransaction {
             val old = dao.getOrder(orderId.toString()) ?: throw DomainValidationException("Заказ не найден")
             val group = dao.getGroup(old.groupId) ?: throw DomainValidationException("Группа не найдена")
-            if (group.state == GroupState.FORMING.name) throw DomainValidationException("Сначала завершите формирование группы")
+            if (!old.toDomain().isFormed(GroupState.valueOf(group.state))) throw DomainValidationException("Сначала завершите формирование группы")
             val progress = old.toDomain().fulfillment.withAction(action, checked)
             val now = Instant.now()
             var linesChanged = false
@@ -477,7 +478,7 @@ class RoomOrdersRepository(
             } else {
                 dao.getGroup(existing.groupId) ?: throw DomainValidationException("Группа заказа не найдена")
             }
-            if (existing != null && group.state != GroupState.FORMING.name) {
+            if (existing != null && existing.toDomain().isFormed(GroupState.valueOf(group.state))) {
                 assertOnlyPurchaseAndCostsChanged(existing, command)
             }
             val orderId = existing?.id ?: (command.creationId ?: UUID.randomUUID()).toString()
@@ -496,6 +497,7 @@ class RoomOrdersRepository(
                 transferred = existing?.transferred ?: false,
                 paid = existing?.paid ?: false,
                 received = existing?.received ?: false,
+                carriedForward = existing?.carriedForward ?: false,
             )
             if (existing == null) dao.insertOrder(order) else dao.updateOrder(order)
 
@@ -601,24 +603,75 @@ class RoomOrdersRepository(
             if (group.state != GroupState.FORMING.name) {
                 throw DomainValidationException("Формирование этой группы уже завершено")
             }
-            if (dao.countOrdersInGroup(group.id) == 0) {
-                throw DomainValidationException("Пустую группу нельзя отправить на расчёт")
-            }
             val now = Instant.now()
-            dao.updateGroup(group.copy(
-                state = groupProgressState(dao.getGroupOrders(group.id).map { it.toDomain().fulfillment }).name,
-                completedAt = now.epoch(), updatedAt = now.epoch(),
-                revision = group.revision + 1,
-            ))
-            val next = SettlementGroupEntity(
-                id = UUID.randomUUID().toString(), number = dao.nextGroupNumber(), state = GroupState.FORMING.name,
-                costsConfirmed = false, createdAt = now.epoch(), completedAt = null,
-                updatedAt = now.epoch(), revision = 1,
-            )
-            dao.insertGroup(next)
-            dao.insertGroupCommand(GroupCommandEntity(command.commandId.toString(), group.id, next.id, now.epoch()))
+            val next = finishFormation(group, dao.getGroupOrders(group.id), command.commandId, now)
             FinishGroupResult(group.id.uuid(), next.id.uuid(), false)
         }
+    }
+
+    override suspend fun transferOrders(sourceGroupId: UUID, orderIds: Set<UUID>, destinationGroupId: UUID?): SettlementGroup =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val source = dao.getGroup(sourceGroupId.toString()) ?: throw DomainValidationException("Группа не найдена")
+                if (source.state == GroupState.COMPLETED.name) throw DomainValidationException("Группа уже выполнена")
+                if (orderIds.isEmpty()) throw DomainValidationException("Выберите заказы для переноса")
+                val members = dao.getGroupOrders(source.id)
+                val selected = members.filter { it.id.uuid() in orderIds }
+                if (selected.size != orderIds.size || selected.any { it.toDomain().fulfillment.isComplete }) {
+                    throw DomainValidationException("Состав или отметки заказов изменились. Выберите заказы заново")
+                }
+                val remaining = members.filterNot { it.id.uuid() in orderIds }
+                if (remaining.isEmpty()) throw DomainValidationException("Оставьте хотя бы один заказ в текущей группе")
+
+                val now = Instant.now()
+                val sourceForming = source.state == GroupState.FORMING.name
+                val destination = if (sourceForming) {
+                    if (destinationGroupId != null) throw DomainValidationException("Сначала завершите формирование текущей группы")
+                    finishFormation(source, remaining, UUID.randomUUID(), now)
+                } else {
+                    val target = destinationGroupId?.let { dao.getGroup(it.toString()) }
+                        ?: throw DomainValidationException("Выберите существующую следующую группу")
+                    if (target.number <= source.number || target.state == GroupState.COMPLETED.name) {
+                        throw DomainValidationException("Выберите более позднюю незавершённую группу")
+                    }
+                    target
+                }
+                for (order in selected) {
+                    val updated = order.copy(
+                        groupId = destination.id, carriedForward = order.toDomain().isFormed(GroupState.valueOf(source.state)),
+                        updatedAt = now.epoch(), revision = order.revision + 1,
+                    )
+                    dao.updateOrder(updated)
+                    dao.insertChangeEvent(ChangeEventEntity(
+                        id = UUID.randomUUID().toString(), entityType = "ORDER", entityId = order.id,
+                        changeType = "GROUP_TRANSFERRED", eventAt = now.epoch(), localUser = "local",
+                        beforeJson = Json.encodeToString(OrderEntity.serializer(), order),
+                        afterJson = Json.encodeToString(OrderEntity.serializer(), updated),
+                    ))
+                }
+                if (!sourceForming) updateGroupProgress(source, now, membershipChanged = true)
+                updateGroupProgress(destination, now, membershipChanged = true)
+                checkNotNull(dao.getGroup(destination.id)).toDomain()
+            }
+        }
+
+    /** Called inside the transaction after selecting the orders which stay in the current group. */
+    private suspend fun finishFormation(
+        group: SettlementGroupEntity, remaining: List<OrderEntity>, commandId: UUID, now: Instant,
+    ): SettlementGroupEntity {
+        if (remaining.isEmpty()) throw DomainValidationException("Пустую группу нельзя отправить на расчёт")
+        dao.updateGroup(group.copy(
+            state = groupProgressState(remaining.map { it.toDomain().fulfillment }).name,
+            completedAt = now.epoch(), updatedAt = now.epoch(), revision = group.revision + 1,
+        ))
+        val next = SettlementGroupEntity(
+            id = UUID.randomUUID().toString(), number = dao.nextGroupNumber(), state = GroupState.FORMING.name,
+            costsConfirmed = false, createdAt = now.epoch(), completedAt = null,
+            updatedAt = now.epoch(), revision = 1,
+        )
+        dao.insertGroup(next)
+        dao.insertGroupCommand(GroupCommandEntity(commandId.toString(), group.id, next.id, now.epoch()))
+        return next
     }
 
     private suspend fun loadOrderDetails(orderId: String): OrderDetails? =

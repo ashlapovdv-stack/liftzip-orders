@@ -20,20 +20,17 @@ class GroupDraftStore(private val context: Context) {
     data class Draft(val orderId: UUID, val subject: String, val recipient: String, val body: String, val count: Int)
 
     private fun folder(groupId: UUID) = File(root, groupId.toString())
-    private fun file(groupId: UUID, orderId: UUID) = File(folder(groupId), "$orderId.json")
+    private fun file(groupId: UUID, orderId: UUID): File {
+        val expected = File(folder(groupId), "$orderId.json")
+        if (expected.isFile) return expected
+        // Group membership can change. Keep the original snapshot and attachments by order ID.
+        return root.listFiles()?.asSequence()?.filter { it.isDirectory }
+            ?.map { File(it, expected.name) }?.firstOrNull { it.isFile } ?: expected
+    }
 
-    fun list(groupId: UUID): List<Draft> =
-        folder(groupId).listFiles { f -> f.extension == "json" }?.mapNotNull { f ->
-            runCatching { parse(f.readText()) }.getOrNull()
-        }?.sortedBy { it.subject } ?: emptyList()
-
-    fun draftOrderIdsByGroup(groupIds: Set<UUID>): Map<UUID, Set<UUID>> =
-        groupIds.associateWith { groupId ->
-            folder(groupId).listFiles { f -> f.isFile && f.extension == "json" }
-                ?.mapNotNullTo(mutableSetOf()) { file ->
-                    runCatching { UUID.fromString(file.nameWithoutExtension) }.getOrNull()
-                }.orEmpty()
-        }
+    fun draftOrderIds(): Set<UUID> = root.listFiles().orEmpty().filter { it.isDirectory }
+        .flatMap { it.listFiles { f -> f.isFile && f.extension == "json" }.orEmpty().asList() }
+        .mapNotNullTo(mutableSetOf()) { runCatching { UUID.fromString(it.nameWithoutExtension) }.getOrNull() }
 
     fun get(groupId: UUID, orderId: UUID): Draft? =
         file(groupId, orderId).takeIf { it.isFile }?.let { parse(it.readText()) }
@@ -51,7 +48,7 @@ class GroupDraftStore(private val context: Context) {
         val old = target.takeIf { it.isFile }?.let { JSONObject(it.readText()) }
         val previous = attachmentFolder(draft.groupId, draft.orderId)
         val generation = "${draft.orderId}-${UUID.randomUUID()}"
-        val staged = File(folder(draft.groupId), generation)
+        val staged = File(target.parentFile, generation)
         check(staged.mkdirs()) { "Не удалось подготовить вложения письма" }
         try {
             draft.attachments.forEachIndexed { index, attachment ->
@@ -103,7 +100,7 @@ class GroupDraftStore(private val context: Context) {
         val metadata = file(groupId, orderId)
         val generation = if (metadata.isFile) JSONObject(metadata.readText()).optString("generation") else ""
         val suffix = generation.removePrefix("$orderId-")
-        return File(folder(groupId), if (generation.startsWith("$orderId-") &&
+        return File(metadata.parentFile, if (generation.startsWith("$orderId-") &&
             runCatching { UUID.fromString(suffix).toString() == suffix }.getOrDefault(false)
         ) generation else orderId.toString())
     }

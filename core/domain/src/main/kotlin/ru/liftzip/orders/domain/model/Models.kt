@@ -108,7 +108,10 @@ data class Order(
     val manualDeliveryPrice: Money? = null,
     val orderRate: BigDecimal? = null,
     val fulfillment: OrderFulfillment = OrderFulfillment(),
-)
+    val carriedForward: Boolean = false,
+) {
+    fun isFormed(groupState: GroupState): Boolean = carriedForward || groupState != GroupState.FORMING
+}
 
 data class OrderLine(
     val id: UUID,

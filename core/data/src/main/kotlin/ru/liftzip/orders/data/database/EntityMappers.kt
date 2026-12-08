@@ -50,6 +50,7 @@ fun OrderEntity.toDomain(): Order = Order(
     manualDeliveryPrice = manualDeliveryPriceMinor?.let(::Money),
     orderRate = orderRate?.decimal(),
     fulfillment = ru.liftzip.orders.domain.model.OrderFulfillment(withdrawn = withdrawn, transferred = transferred, received = received, paid = paid),
+    carriedForward = carriedForward,
 )
 
 fun OrderLineEntity.toDomain(): OrderLine = OrderLine(

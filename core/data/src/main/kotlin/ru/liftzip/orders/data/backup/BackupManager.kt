@@ -175,7 +175,8 @@ class BackupManager(
                         ) return@forEach
                         if (root == "mail_drafts") {
                             val orderId = segments[2].take(36)
-                            if (owners[orderId] != segments[1]) return@forEach
+                            // Drafts belong to the order; their existing directory may predate a group transfer.
+                            if (orderId !in owners) return@forEach
                             if (segments.size == 4) {
                                 val metadata = File(file.parentFile!!.parentFile, "$orderId.json")
                                 if (!metadata.isFile) return@forEach
@@ -278,6 +279,7 @@ class BackupManager(
         if (counts != manifest.counts) throw BackupException("Количество записей не совпадает с manifest.json")
         if (manifest.schemaVersion == 2 && (payload.deliveryInvoices.isNotEmpty() || payload.deliveryPayments.isNotEmpty())) throw BackupException("Данные доставки не соответствуют версии архива")
         if (manifest.schemaVersion < 16 && payload.orderProblems.isNotEmpty()) throw BackupException("Данные контроля не соответствуют версии архива")
+        if (manifest.schemaVersion < 17 && payload.orders.any { it.carriedForward }) throw BackupException("Данные переноса не соответствуют версии архива")
         if (media.sortedBy { it.path } != manifest.media.sortedBy { it.path }) throw BackupException("Не совпадает состав или контрольная сумма вложений")
         val lines = payload.lines.mapTo(hashSetOf()) { it.id }
         val images = manifest.images.uniqueBy { it.id }

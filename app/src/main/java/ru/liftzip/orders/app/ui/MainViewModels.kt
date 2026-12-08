@@ -70,10 +70,12 @@ class PriceSearchViewModel(private val repository: OrdersRepository) : ViewModel
 
 class GroupDetailViewModel(
     private val repository: OrdersRepository,
-    groupId: UUID,
+    private val groupId: UUID,
 ) : ViewModel() {
     val details = repository.observeGroup(groupId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null as GroupDetails?)
+    val groups = repository.observeGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList<GroupSummary>())
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
@@ -102,6 +104,24 @@ class GroupDetailViewModel(
                 onFinished()
             } catch (error: Exception) {
                 _message.value = error.message ?: "Не удалось завершить формирование"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun transfer(orderIds: Set<UUID>, destinationGroupId: UUID?) {
+        if (_busy.value) return
+        _busy.value = true
+        viewModelScope.launch {
+            try {
+                val destination = repository.transferOrders(groupId, orderIds, destinationGroupId)
+                _message.value = if (orderIds.size == 1) "Заказ перенесён в группу №${destination.number}"
+                    else "Заказы перенесены в группу №${destination.number}"
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _message.value = error.message ?: "Не удалось перенести заказы"
             } finally {
                 _busy.value = false
             }

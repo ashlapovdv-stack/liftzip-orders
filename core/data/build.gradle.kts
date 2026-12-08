@@ -53,9 +53,9 @@ dependencies {
 tasks.register("verifyCurrentRoomSchema") {
     dependsOn("kspDebugKotlin")
     doLast {
-        val schema = file("schemas/ru.liftzip.orders.data.database.OrdersDatabase/16.json")
+        val schema = file("schemas/ru.liftzip.orders.data.database.OrdersDatabase/17.json")
         check(schema.isFile && schema.length() > 100) {
-            "Room 16.json missing after KSP: ${schema.absolutePath}"
+            "Room 17.json missing after KSP: ${schema.absolutePath}"
         }
     }
 }

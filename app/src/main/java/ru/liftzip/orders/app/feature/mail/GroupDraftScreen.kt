@@ -76,7 +76,7 @@ fun GroupDraftScreen(repository: OrdersRepository, groupId: UUID, orderId: UUID,
                     }
                     store.createIfAbsent(details)
                 }
-                store.list(groupId).filter { it.orderId == orderId }
+                listOfNotNull(store.get(groupId, orderId))
             }
         } catch (e: Exception) { error = e.message }
         busy = false

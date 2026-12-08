@@ -107,6 +107,7 @@ fun GroupDetailScreen(
     val message by model.message.collectAsState()
     var confirmFinish by remember { mutableStateOf(false) }
     var receiptOrder by remember { mutableStateOf<UUID?>(null) }
+    var showTransfer by rememberSaveable(groupId) { mutableStateOf(false) }
 
     // Read the snapshot during composition, rather than only inside the lazy item builder.
     val current = details
@@ -117,6 +118,13 @@ fun GroupDetailScreen(
                 title = { Text("Группа №${current?.summary?.group?.number ?: "…"}", fontWeight = FontWeight.SemiBold) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = GroupBackground),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                actions = {
+                    if (current != null && current.summary.group.state != GroupState.COMPLETED &&
+                        current.orders.any { !it.order.fulfillment.isComplete }) {
+                        TextButton(onClick = { showTransfer = true }, enabled = !busy,
+                            modifier = Modifier.testTag("group-transfer")) { Text("Перенести") }
+                    }
+                },
             )
         },
     ) { padding ->
@@ -161,11 +169,18 @@ fun GroupDetailScreen(
         val alreadyReceived = current?.orders?.firstOrNull { it.order.id == id }?.order?.fulfillment?.received == true
         OrderReceiptDialog(repository, id, alreadyReceived, onDismiss = { receiptOrder = null })
     }
+    if (showTransfer && current != null) {
+        val groups by model.groups.collectAsState()
+        GroupTransferDialog(current, groups, onDismiss = { showTransfer = false }) { orders, destination ->
+            showTransfer = false
+            model.transfer(orders, destination)
+        }
+    }
     if (confirmFinish) {
         AlertDialog(
             onDismissRequest = { confirmFinish = false },
             title = { Text("Завершить формирование?") },
-            text = { Text("Состав группы и выручка будут заблокированы. Сразу создаётся следующая формируемая группа. Это не финансовое закрытие.") },
+            text = { Text("После завершения формирования выручка будет защищена от редактирования. Сразу создаётся следующая формируемая группа.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmFinish = false
@@ -269,7 +284,6 @@ private fun GroupOrdersTable(
         // never move actions outside the order's row.
         val amountWidth = (maxWidth - 4.dp) * 0.13f - 2.dp
         val actionWidth = ((maxWidth - 4.dp) * 0.28f - 1.dp) / 2f
-        val groupFormed = details.summary.group.state != GroupState.FORMING
         val orders = remember(details.orders) { details.orders.sortedBy { it.order.number } }
         val totals = remember(details.summary.income, details.summary.purchaseCost, details.summary.profit) {
             listOf(details.summary.income?.formatAmount() ?: "—", details.summary.purchaseCost?.formatAmount() ?: "—",
@@ -294,7 +308,8 @@ private fun GroupOrdersTable(
             Column {
                 FinancialRow("Заказ", "Д", "К", "∆", amountStyles, heading = true)
                 orders.forEachIndexed { index, summary ->
-                    val highlight = if (groupFormed) summary.order.fulfillment.stage.groupStageHighlight() else null
+                    val orderFormed = summary.order.isFormed(details.summary.group.state)
+                    val highlight = if (orderFormed) summary.order.fulfillment.stage.groupStageHighlight() else null
                     HorizontalDivider(color = GroupOutline, thickness = 1.dp)
                     FinancialRow(
                         name = summary.order.counterparty.ifBlank { "Заказ №${summary.order.number}" },
@@ -304,7 +319,7 @@ private fun GroupOrdersTable(
                         rowColor = if (index % 2 == 0) Color.White else AlternateOrderRow,
                         stageStripe = highlight?.stripe ?: Color.Transparent,
                         onOpen = { onOpenOrder(summary.order.id) },
-                        actions = { OrderActions(summary, groupFormed && !busy, actionStyle, highlight, onAction) },
+                        actions = { OrderActions(summary, orderFormed && !busy, actionStyle, highlight, onAction) },
                     )
                 }
                 if (orders.isEmpty()) Text("В группе пока нет заказов", Modifier.padding(12.dp))

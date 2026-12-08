@@ -124,7 +124,7 @@ interface OrdersDao {
         FROM order_lines l
         JOIN orders o ON o.id = l.orderId
         JOIN settlement_groups g ON g.id = o.groupId
-        WHERE g.state != 'FORMING' AND (:orderId IS NULL OR o.id = :orderId)
+        WHERE (g.state != 'FORMING' OR o.carriedForward = 1) AND (:orderId IS NULL OR o.id = :orderId)
         ORDER BY o.date DESC, o.number DESC, l.createdAt, l.id
     """)
     fun observeReceiptPositions(orderId: String?): Flow<List<ReceiptPositionRow>>

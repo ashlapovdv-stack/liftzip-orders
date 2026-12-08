@@ -82,10 +82,10 @@ fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNe
     val filter by model.currentFilter.collectAsState()
     val limit by model.currentLimit.collectAsState()
     val deliveryOnly = filter == OrdersFilter.IN_DELIVERY
-    val groupIds = remember(orders) { orders.mapTo(mutableSetOf()) { it.order.groupId } }
-    var draftsByGroup by remember(draftStore) { mutableStateOf(emptyMap<UUID, Set<UUID>>()) }
-    LaunchedEffect(draftStore, groupIds, draftRevision) {
-        draftsByGroup = withContext(Dispatchers.IO) { draftStore.draftOrderIdsByGroup(groupIds) }
+    val orderIds = remember(orders) { orders.mapTo(mutableSetOf()) { it.order.id } }
+    var draftIds by remember(draftStore) { mutableStateOf(emptySet<UUID>()) }
+    LaunchedEffect(draftStore, orderIds, draftRevision) {
+        draftIds = withContext(Dispatchers.IO) { draftStore.draftOrderIds() }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -117,7 +117,7 @@ fun OrdersScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> Unit, onNe
             if (orders.isEmpty()) item { EmptyState(if (deliveryOnly) "Заказов на доставке нет" else "Заказов нет") }
             items(orders, key = { it.order.id }, contentType = { "order" }) { summary ->
                 val order = summary.order
-                val hasDraft = draftsByGroup[order.groupId]?.contains(order.id) == true
+                val hasDraft = order.id in draftIds
                 OrderCard(summary, onClick = { onOpenOrder(order.id) }, onOpenGroup = { onOpenGroup(order.groupId) },
                     hasDraft = hasDraft, onControl = order.id in activeProblemOrderIds)
             }
