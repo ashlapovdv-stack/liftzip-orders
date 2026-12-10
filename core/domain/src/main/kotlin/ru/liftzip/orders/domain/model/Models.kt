@@ -26,6 +26,10 @@ data class OrderFulfillment(
 ) {
     val isComplete: Boolean get() = withdrawn && transferred && paid && received
 
+    fun canEditSalePrice(group: GroupState, carriedForward: Boolean): Boolean =
+        !carriedForward && (group == GroupState.FORMING ||
+            (group == GroupState.CALCULATING && !withdrawn && !transferred && !paid && !received))
+
     // Flags remain independent; the earliest unfinished action determines the displayed stage.
     val stage: OrderStage get() = when {
         !withdrawn -> OrderStage.ACCEPTED

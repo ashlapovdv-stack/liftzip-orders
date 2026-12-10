@@ -640,18 +640,19 @@ fun OrderEditorScreen(
                                     Text("Открыть ссылку для определения товара")
                                 }
                             }
+                            val canEditSalePrice = state.fulfillment.canEditSalePrice(state.groupState, state.carriedForward)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CompactPositionField(line.quantity, { value -> model.updateLine(index) { it.copy(quantity = value) } },
                                     "Количество", Modifier.weight(0.8f), error = state.errors["line_${index}_quantity"], enabled = !state.salesLocked, decimal = true)
                                 CompactPositionField(line.salePrice, { value -> model.updateLine(index) { it.copy(salePrice = value) } },
-                                    "Денису, ₽/шт", Modifier.weight(1.2f), error = state.errors["line_${index}_sale"], enabled = !state.salesLocked, decimal = true)
+                                    "Денису, ₽/шт", Modifier.weight(1.2f), error = state.errors["line_${index}_sale"], enabled = canEditSalePrice, decimal = true)
                             }
 
                             state.errors["line_${index}_zero"]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             if (line.salePrice.replace(',', '.').toBigDecimalOrNull()?.signum() == 0) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(checked = line.zeroSalePriceConfirmed,
-                                        onCheckedChange = { checked -> model.updateLine(index) { it.copy(zeroSalePriceConfirmed = checked) } }, enabled = !state.salesLocked)
+                                        onCheckedChange = { checked -> model.updateLine(index) { it.copy(zeroSalePriceConfirmed = checked) } }, enabled = canEditSalePrice)
                                     Text("Подтверждаю нулевую цену", style = MaterialTheme.typography.bodySmall)
                                 }
                             }

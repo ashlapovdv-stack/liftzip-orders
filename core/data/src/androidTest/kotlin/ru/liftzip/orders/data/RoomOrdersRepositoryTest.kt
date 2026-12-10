@@ -196,6 +196,24 @@ class RoomOrdersRepositoryTest {
         assertEquals(10000L, repository.observeOrder(id).first()!!.order.receivedPayment.minorUnits)
     }
 
+    @Test fun calculatingOrderAllowsPriceCorrectionUntilWithdrawal() = runTest {
+        val command = orderCommand()
+        val id = repository.saveOrder(command)
+        val details = repository.observeOrder(id).first()!!
+        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), details.group.id))
+        val line = details.lines.single()
+        fun correction(price: String) = command.copy(commandId = UUID.randomUUID(), orderId = id,
+            lines = listOf(command.lines.single().copy(id = line.id, productId = line.productId, saleUnitPrice = BigDecimal(price))))
+        repository.saveOrder(correction("120.45"))
+        assertEquals(12045L, repository.observeOrder(id).first()!!.lines.single().saleUnitPrice!!.minorUnits)
+        repository.setOrderAction(id, ru.liftzip.orders.domain.model.OrderAction.WITHDRAWN, true)
+        try {
+            repository.saveOrder(correction("121"))
+            throw AssertionError("Price changed after withdrawal")
+        } catch (_: ru.liftzip.orders.domain.model.DomainValidationException) { }
+        assertEquals(12045L, repository.observeOrder(id).first()!!.lines.single().saleUnitPrice!!.minorUnits)
+    }
+
     @Test fun formingGroupAllowsSaleCorrection() = runTest {
         val command = orderCommand()
         val id = repository.saveOrder(command)

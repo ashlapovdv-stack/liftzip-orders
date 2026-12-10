@@ -482,7 +482,7 @@ class RoomOrdersRepository(
                 dao.getGroup(existing.groupId) ?: throw DomainValidationException("Группа заказа не найдена")
             }
             if (existing != null && existing.toDomain().isFormed(GroupState.valueOf(group.state))) {
-                assertOnlyPurchaseAndCostsChanged(existing, command)
+                validateFormedOrderEdit(existing, command, GroupState.valueOf(group.state))
             }
             val orderId = existing?.id ?: (command.creationId ?: UUID.randomUUID()).toString()
             val orderNumber = existing?.number ?: dao.nextOrderNumber()
@@ -796,7 +796,8 @@ class RoomOrdersRepository(
         createdAt = old?.createdAt ?: now.epoch(), updatedAt = now.epoch(), revision = (old?.revision ?: 0) + 1,
     )
 
-    private suspend fun assertOnlyPurchaseAndCostsChanged(existing: OrderEntity, command: SaveOrderCommand) {
+    private suspend fun validateFormedOrderEdit(existing: OrderEntity, command: SaveOrderCommand, group: GroupState) {
+        val canEditSalePrice = existing.toDomain().fulfillment.canEditSalePrice(group, existing.carriedForward)
         val oldLines = dao.getOrderLines(existing.id).sortedBy { it.id }
         val newLines = command.lines.sortedBy { it.id.toString() }
         val sameLines = newLines.isNotEmpty() && newLines.all { new ->
@@ -805,13 +806,13 @@ class RoomOrdersRepository(
                 old.productNameSnapshot == new.productName.trim() &&
                 old.articleSnapshot == new.article?.trim()?.ifEmpty { null } &&
                 (old.quantity?.decimal()?.compareTo(new.quantity) == 0 || (old.quantity == null && new.quantity == null)) &&
-                old.saleUnitPriceMinor == new.saleUnitPrice?.let { Money.fromRubles(it).minorUnits }
+                (canEditSalePrice || old.saleUnitPriceMinor == new.saleUnitPrice?.let { Money.fromRubles(it).minorUnits })
         }
         if (existing.date != command.date.toString() || existing.counterparty != command.counterparty.trim() ||
             existing.receivedPaymentMinor != Money.fromRubles(command.receivedPayment).minorUnits || !sameLines
         ) {
             throw DomainValidationException(
-                "После завершения формирования можно менять только закупочные поля, расходы и комментарий",
+                "Изменены поля, заблокированные на текущем этапе заказа",
             )
         }
     }
