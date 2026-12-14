@@ -313,6 +313,7 @@ data class SaveOrderCommand(
     val manualDeliveryPrice: BigDecimal? = null,
     val orderRate: BigDecimal? = null,
     val creationId: UUID? = null,
+    val correctedLineIds: Set<UUID> = emptySet(),
 )
 
 data class SaveGroupCostsCommand(

@@ -815,10 +815,14 @@ class RoomOrdersRepository(
         val newLines = command.lines.sortedBy { it.id.toString() }
         val sameLines = newLines.isNotEmpty() && newLines.all { new ->
             val old = oldLines.firstOrNull { it.id == new.id?.toString() } ?: return@all false
-            old.id == new.id?.toString() && old.productId == new.productId?.toString() &&
+            val correction = new.id?.let { it in command.correctedLineIds } == true
+            val sameProduct = old.productId == new.productId?.toString() &&
                 old.productNameSnapshot == new.productName.trim() &&
-                old.articleSnapshot == new.article?.trim()?.ifEmpty { null } &&
-                (old.quantity?.decimal()?.compareTo(new.quantity) == 0 || (old.quantity == null && new.quantity == null)) &&
+                old.articleSnapshot == new.article?.trim()?.ifEmpty { null }
+            val sameQuantity = old.quantity?.decimal()?.let { previous ->
+                new.quantity?.compareTo(previous) == 0
+            } ?: (new.quantity == null)
+            (correction || sameProduct) && sameQuantity &&
                 (canEditSalePrice || old.saleUnitPriceMinor == new.saleUnitPrice?.let { Money.fromRubles(it).minorUnits })
         }
         if (existing.date != command.date.toString() || existing.counterparty != command.counterparty.trim() ||

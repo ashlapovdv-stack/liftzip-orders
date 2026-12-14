@@ -58,6 +58,7 @@ import ru.liftzip.orders.app.feature.prices.PricesScreen
 import ru.liftzip.orders.app.feature.prices.ProductDetailScreen
 import ru.liftzip.orders.app.feature.orders.OrdersScreen
 import ru.liftzip.orders.app.feature.orders.OrderEditorScreen
+import ru.liftzip.orders.app.feature.orders.positionChanges
 import ru.liftzip.orders.app.feature.groups.GroupsScreen
 import ru.liftzip.orders.app.feature.groups.GroupDetailScreen
 import ru.liftzip.orders.app.feature.mail.GroupDraftStore
@@ -749,6 +750,39 @@ class GroupDetailScreenTest {
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.COMPLETED } }
         updateReceiptThroughRepository(orderId, false)
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.IN_DELIVERY } }
+    }
+
+    @Test fun pencilEditsOnlyTheOpenedPositionAndUpdatesItsHistory() {
+        showOrder = true
+        showScreen(1f)
+        val original = runBlocking { repository.observeOrder(orderId).first()!!.lines.single() }
+        compose.onNodeWithText("Тестовая позиция").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Редактировать позицию").performClick()
+        compose.onNodeWithContentDescription("Название товара").performTextReplacement("Тормоз ZT66")
+        compose.onNodeWithContentDescription("ZIP-код").performScrollTo().performTextReplacement("ZIP-123")
+        compose.onNodeWithContentDescription("Постоянная ссылка").performScrollTo()
+            .performTextReplacement("https://example.org/123")
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Тормоз ZT66").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Редактировать позицию").assertIsDisplayed()
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Сохранить", useUnmergedTree = true).performClick()
+        compose.waitUntil(10_000) {
+            runBlocking { repository.observeOrder(orderId).first()!!.lines.single().articleSnapshot == "ZIP-123" }
+        }
+        val saved = runBlocking { repository.observeOrder(orderId).first()!! }
+        val line = saved.lines.single()
+        assertEquals(original.id, line.id)
+        assertEquals("https://example.org/123", line.productUrl)
+        val history = runBlocking { repository.observeProductHistory(line.productId).first()!! }
+        assertEquals(original.id, history.lines.single().sourceLineId)
+        val change = saved.history.first { it.changeType == "UPDATED" }
+        org.junit.Assert.assertTrue(change.beforeJson!!.contains("Тестовая позиция"))
+        org.junit.Assert.assertTrue(change.afterJson!!.contains("Тормоз ZT66"))
+        org.junit.Assert.assertTrue(change.positionChanges().contains("Тестовая позиция → Тормоз ZT66"))
+        assertEquals("Тестовая позиция", runBlocking {
+            repository.observeOrder(orderIds[1]).first()!!.lines.single().productNameSnapshot
+        })
     }
 
     @Test fun lockedPositionAllowsSelectionAndCopy() {

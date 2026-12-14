@@ -107,6 +107,7 @@ data class OrderEditorState(
     val orderRate: String = "",
     val lines: List<EditorLineDraft> = listOf(EditorLineDraft()),
     val costs: List<EditorCostDraft> = emptyList(),
+    val correctedLineIds: Set<UUID> = emptySet(),
     val history: List<ChangeEvent> = emptyList(),
     val dirty: Boolean = false,
     val saving: Boolean = false,
@@ -217,6 +218,12 @@ class OrderEditorViewModel(
         _state.update { transform(it).copy(dirty = true, generalError = null) }
     }
 
+    fun allowCorrection(lineId: UUID) = _state.update { state ->
+        if (state.salesLocked && state.lines.any { it.id == lineId })
+            state.copy(correctedLineIds = state.correctedLineIds + lineId)
+        else state
+    }
+
     fun updateLine(index: Int, transform: (EditorLineDraft) -> EditorLineDraft) = update { state ->
         state.copy(lines = state.lines.mapIndexed { i, line -> if (i == index) transform(line) else line })
     }
@@ -296,7 +303,7 @@ class OrderEditorViewModel(
     suspend fun selectProduct(editorId: UUID, product: Product) {
         val source = repository.latestCatalogPosition(product.id, _state.value.orderId)
         _state.update { state ->
-            if (state.salesLocked || state.saving || state.lines.none { it.editorId == editorId }) return@update state
+            if ((state.salesLocked && editorId !in state.correctedLineIds) || state.saving || state.lines.none { it.editorId == editorId }) return@update state
             val lines = state.lines.map { current ->
                 if (current.editorId != editorId) return@map current
                 if (source == null) {
@@ -310,8 +317,8 @@ class OrderEditorViewModel(
                     productId = product.id,
                     name = product.name,
                     article = historical.article.ifBlank { product.article.orEmpty() },
-                    salePrice = historical.salePrice,
-                    zeroSalePriceConfirmed = source.line.saleUnitPrice == Money.ZERO,
+                    salePrice = if (state.salesLocked) current.salePrice else historical.salePrice,
+                    zeroSalePriceConfirmed = if (state.salesLocked) current.zeroSalePriceConfirmed else source.line.saleUnitPrice == Money.ZERO,
                     purchasePrice = historical.purchasePrice,
                     purchaseCurrency = historical.purchaseCurrency,
                     deliveryWeight = historical.deliveryWeight,
@@ -482,6 +489,7 @@ class OrderEditorViewModel(
             comment = state.comment, costsConfirmed = state.costsConfirmed, lines = lines, costs = costs,
             manualDeliveryPrice = state.manualDeliveryPrice.parseDecimal(),
             orderRate = state.orderRate.parseDecimal(), creationId = attachmentOrderId,
+            correctedLineIds = state.correctedLineIds,
         )
         try {
             OrderValidator.validate(command)

@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.liftzip.orders.app.ui.parseDecimal
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -454,7 +455,20 @@ fun OrderEditorScreen(
                 if (state.history.isNotEmpty()) item {
                     TextButton(onClick = { historyExpanded = !historyExpanded }) { Text(if (historyExpanded) "Скрыть изменения" else "История изменений (${state.history.size})") }
                     if (historyExpanded) state.history.forEach { event ->
-                        Text("${event.eventAt.formatDateTime()} · ${if (event.changeType == "LINE_RECEIPT_UPDATED") "Приёмка товара" else event.changeType}", style = MaterialTheme.typography.bodySmall)
+                        val action = when (event.changeType) {
+                            "LINE_RECEIPT_UPDATED" -> "Приёмка товара"
+                            "UPDATED" -> "Изменение заказа"
+                            "CREATED" -> "Создание заказа"
+                            else -> event.changeType
+                        }
+                        Text("${event.eventAt.formatDateTime()} · $action", style = MaterialTheme.typography.bodySmall)
+                        if (event.changeType == "UPDATED") {
+                            val changes by rememberLoaded("", event.id) {
+                                withContext(Dispatchers.Default) { event.positionChanges() }
+                            }
+                            if (changes.isNotBlank()) Text(changes, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(vertical = 4.dp))
+                        }
                     }
                 }
                 if (state.orderId != null) item {
@@ -472,22 +486,36 @@ fun OrderEditorScreen(
         positionIndex?.let { index ->
             PositionEditorOverlay(title = "Позиция ${index + 1}") {
                 val line = state.lines[index]
+                var correcting by remember(line.editorId) { mutableStateOf(false) }
+                val editable = !state.salesLocked || correcting
                 Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp).testTag("position-editor")) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Позиция ${index + 1}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Позиция ${index + 1}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (state.salesLocked && !correcting) {
+                            IconButton(onClick = {
+                                model.allowCorrection(line.editorId)
+                                correcting = true
+                            }) {
+                                Icon(Icons.Default.Edit, "Редактировать позицию", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                         TextButton(onClick = ::closePosition) { Text("Готово") }
                     }
                     Column(
                         Modifier.weight(1f).padding(bottom = 4.dp).testTag("position-scroll").verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (correcting) {
+                            Text("После правки нажмите «Готово» и сохраните заказ. Изменения попадут в историю.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
                         CompactItemSection {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Товар", style = MaterialTheme.typography.titleSmall)
-                                TextButton(onClick = { catalogLine = line.editorId }, enabled = !state.salesLocked) { Text("Из каталога") }
+                                TextButton(onClick = { catalogLine = line.editorId }, enabled = editable) { Text("Из каталога") }
                             }
                             CompactPositionField(line.name, { value -> model.updateLine(index) { it.copy(name = value.replace(productNameBreaks, " "), productId = null) } },
-                                "Название товара", error = state.errors["line_${index}_name"], enabled = !state.salesLocked, maxLines = 4)
+                                "Название товара", error = state.errors["line_${index}_name"], enabled = editable, maxLines = 4)
                             Spacer(Modifier.height(6.dp))
                             val docs by rememberLoaded(emptyList<java.io.File>(), line.editorId, documentsRevision) {
                                 withContext(Dispatchers.IO) { documentStore.lineFiles(model.attachmentOrderId, line.editorId) }
@@ -592,12 +620,12 @@ fun OrderEditorScreen(
                                 }
                             }
                             CompactPositionField(line.article, { value -> model.updateLine(index) { it.copy(article = value, productId = null) } },
-                                "ZIP-код", enabled = !state.salesLocked)
+                                "ZIP-код", enabled = editable)
                             CompactPositionField(line.temporaryProductUrl, { value ->
                                 model.updateLine(index) { it.copy(temporaryProductUrl = value) }
                                 resolveJob?.cancel()
                                 resolvingLineId = null
-                                if (!state.salesLocked && TaobaoLinks.sharedUrl(value) != null) {
+                                if (editable && TaobaoLinks.sharedUrl(value) != null) {
                                     resolveJob = linkScope.launch {
                                         delay(600)
                                         resolvingLineId = line.editorId
@@ -613,7 +641,7 @@ fun OrderEditorScreen(
                                             val current = model.state.value
                                             val target = current.lines.indexOfFirst { it.editorId == line.editorId }
                                             val latestLine = current.lines.getOrNull(target)
-                                            if (resolved != null && !current.salesLocked &&
+                                            if (resolved != null && (!current.salesLocked || line.editorId in current.correctedLineIds) &&
                                                 latestLine?.temporaryProductUrl == value &&
                                                 latestLine.productUrl == line.productUrl
                                             ) {
@@ -628,13 +656,13 @@ fun OrderEditorScreen(
                                         }
                                     }
                                 }
-                            }, "Временная ссылка", enabled = !state.salesLocked)
+                            }, "Временная ссылка", enabled = editable)
                             CompactPositionField(line.productUrl, { value ->
                                 model.updateLine(index) { it.copy(productUrl = value) }
-                            }, "Постоянная ссылка", enabled = !state.salesLocked)
+                            }, "Постоянная ссылка", enabled = editable)
                             val resolvingLink = resolvingLineId == line.editorId
                             if (resolvingLink) Text("Преобразование ссылки…", style = MaterialTheme.typography.labelSmall)
-                            if (!state.salesLocked && line.temporaryProductUrl.isNotBlank() &&
+                            if (editable && line.temporaryProductUrl.isNotBlank() &&
                                 line.productUrl.isBlank() && !resolvingLink) {
                                 TextButton(onClick = { browserLink = index to line.temporaryProductUrl }) {
                                     Text("Открыть ссылку для определения товара")

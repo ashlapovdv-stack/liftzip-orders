@@ -175,6 +175,33 @@ class RoomOrdersRepositoryTest {
         assertNotEquals(details.lines[0].id, details.lines[1].id)
     }
 
+    @Test fun explicitCorrectionKeepsReceiptAndOnlyMovesTheSelectedHistoryLine() = runTest {
+        val command = orderCommand()
+        val id = repository.saveOrder(command)
+        val details = repository.observeOrder(id).first()!!
+        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), details.group.id))
+        val line = details.lines.single()
+        repository.setLineReceipt(line.id, line.receipt, line.receipt.receivedAll())
+        val edit = command.copy(orderId = id, commandId = UUID.randomUUID(),
+            lines = listOf(command.lines.single().copy(id = line.id, productName = "Исправлено", article = "ZIP-1")))
+        try {
+            repository.saveOrder(edit)
+            throw AssertionError("Correction without pencil was accepted")
+        } catch (_: ru.liftzip.orders.domain.model.DomainValidationException) { }
+        val allowed = edit.copy(correctedLineIds = setOf(line.id))
+        repository.saveOrder(allowed)
+        repository.saveOrder(allowed)
+        val saved = repository.observeOrder(id).first()!!
+        val result = saved.lines.single()
+        assertTrue(result.receiptComplete)
+        assertEquals(0, BigDecimal.ONE.compareTo(result.receivedQuantity!!))
+        assertEquals(line.id, result.id)
+        assertNotEquals(line.productId, result.productId)
+        assertTrue(repository.observeProductHistory(line.productId).first()!!.lines.isEmpty())
+        assertEquals(line.id, repository.observeProductHistory(result.productId).first()!!.lines.single().sourceLineId)
+        assertEquals(1, saved.history.count { it.changeType == "UPDATED" })
+    }
+
     @Test fun closedGroupRejectsHiddenSaleChanges() = runTest {
         val id = repository.saveOrder(orderCommand())
         val group = repository.observeGroups().first().single().group
