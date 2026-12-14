@@ -486,8 +486,8 @@ fun OrderEditorScreen(
                                 Text("Товар", style = MaterialTheme.typography.titleSmall)
                                 TextButton(onClick = { catalogLine = line.editorId }, enabled = !state.salesLocked) { Text("Из каталога") }
                             }
-                            CompactPositionField(line.name, { value -> model.updateLine(index) { it.copy(name = value, productId = null) } },
-                                "Название товара", error = state.errors["line_${index}_name"], enabled = !state.salesLocked)
+                            CompactPositionField(line.name, { value -> model.updateLine(index) { it.copy(name = value.replace(productNameBreaks, " "), productId = null) } },
+                                "Название товара", error = state.errors["line_${index}_name"], enabled = !state.salesLocked, maxLines = 4)
                             Spacer(Modifier.height(6.dp))
                             val docs by rememberLoaded(emptyList<java.io.File>(), line.editorId, documentsRevision) {
                                 withContext(Dispatchers.IO) { documentStore.lineFiles(model.attachmentOrderId, line.editorId) }
@@ -1055,6 +1055,8 @@ private fun GalleryAddTile(onClick: () -> Unit) {
     }
 }
 
+private val productNameBreaks = Regex("""[\p{Zs}\t]*[\r\n\u0085\u2028\u2029][\s\p{Z}\u0085]*""")
+
 @Composable
 private fun CompactPositionField(
     value: String,
@@ -1065,7 +1067,7 @@ private fun CompactPositionField(
     enabled: Boolean = true,
     decimal: Boolean = false,
     minLines: Int = 1,
-    maxLines: Int = Int.MAX_VALUE,
+    maxLines: Int = 1,
 ) {
     Column(modifier,
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1074,8 +1076,8 @@ private fun CompactPositionField(
             color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(shape = RoundedCornerShape(9.dp), color = Color.White,
             border = BorderStroke(1.dp, if (error != null) MaterialTheme.colorScheme.error else Color(0xFF888888))) {
-            BasicTextField(value = value, onValueChange = onValueChange, enabled = enabled,
-                singleLine = minLines <= 1, minLines = minLines, maxLines = maxLines,
+            BasicTextField(value = value, onValueChange = onValueChange, readOnly = !enabled,
+                singleLine = maxLines == 1, minLines = minLines, maxLines = maxLines,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = if (decimal) KeyboardOptions(keyboardType = KeyboardType.Decimal)
                                   else KeyboardOptions.Default,

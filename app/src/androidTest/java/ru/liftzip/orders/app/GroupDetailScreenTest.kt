@@ -751,13 +751,26 @@ class GroupDetailScreenTest {
         compose.waitUntil(10_000) { runBlocking { repository.observeGroup(formingId).first()!!.summary.group.state == GroupState.IN_DELIVERY } }
     }
 
+    @Test fun lockedPositionAllowsSelectionAndCopy() {
+        showOrder = true
+        showScreen(1f)
+        compose.onNodeWithText("Тестовая позиция").performScrollTo().performClick()
+        val field = compose.onNodeWithContentDescription("Название товара").assertIsEnabled()
+        field.performClick()
+        field.performSemanticsAction(SemanticsActions.SetSelection) { it(0, 8, false) }
+        field.performSemanticsAction(SemanticsActions.CopyText) { it() }
+        assertEquals("Тестовая", clipboardText())
+        field.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.CutText))
+    }
+
     @Test fun taobaoLinkCanBeCanonicalizedAndSavedFromPositionEditor() {
         showOrder = true
         newOrderPreview = true
         showScreen(1f)
         compose.onNodeWithText("Название заказа").performTextReplacement("Заказ Taobao UI")
         compose.onNodeWithText("Новая позиция").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Название товара").performTextReplacement("Товар Taobao UI")
+        compose.onNodeWithContentDescription("Название товара").performTextReplacement("Товар \r\n  Taobao\n\nUI")
+        compose.onNodeWithContentDescription("Название товара").assertTextEquals("Товар Taobao UI")
         compose.onNodeWithContentDescription("Денису, ₽/шт").performScrollTo().performTextReplacement("100")
         compose.onNodeWithContentDescription("Временная ссылка").performScrollTo().performTextReplacement(
             "https://item.taobao.com/item.htm?id=45184215152&spm=abc",
