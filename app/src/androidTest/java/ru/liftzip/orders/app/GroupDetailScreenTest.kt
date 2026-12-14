@@ -457,7 +457,7 @@ class GroupDetailScreenTest {
         compose.onNodeWithTag("receipt-filter-awaiting").performClick()
         compose.onNodeWithText("Заказ №2").assertExists()
         compose.onNodeWithTag("receipt-filter-in_delivery").performClick()
-        compose.onNodeWithTag("receipt-search").performTextReplacement("TEST-123")
+        compose.onNodeWithTag("receipt-search").performTextReplacement("ТЕSТ123")
         compose.onNodeWithTag("receipt-search").performImeAction()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("receive-${position.id}").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("receipt-total-positions").assertTextEquals("2 поз.")
@@ -638,6 +638,40 @@ class GroupDetailScreenTest {
         compose.onNodeWithText("Удалить", useUnmergedTree = true).performClick()
         compose.waitUntil(10_000) { runBlocking { repository.observeOrder(orderId).first() == null } }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("order-card-4").fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun priceHistorySearchAcceptsMixedAlphabetsAndMissingSeparators() {
+        val name = "Контроллер AT-120"
+        val other = "Контроллер AT-121"
+        val exactProduct = runBlocking {
+            var exact: UUID? = null
+            for ((title, article) in listOf(name to "TEST-120", other to "TEST-121")) {
+                val id = repository.saveOrder(SaveOrderCommand(UUID.randomUUID(), date = LocalDate.parse("2026-11-12"),
+                    counterparty = "Проверка поиска", receivedPayment = BigDecimal.ZERO, costsConfirmed = false,
+                    lines = listOf(OrderLineDraft(productName = title, article = article, quantity = BigDecimal.ONE,
+                        saleUnitPrice = BigDecimal("100"))), costs = emptyList()))
+                if (title == name) exact = repository.observeOrder(id).first()!!.lines.single().productId
+            }
+            checkNotNull(exact)
+        }
+        showPrices = true
+        showScreen(1f)
+        compose.onNodeWithTag("prices-search").performTextReplacement("АТ")
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText(other).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("Тестовая позиция").fetchSemanticsNodes().isEmpty()
+        }
+        for (query in listOf("Ат120", "AT-120", "АТ 120", "контролер ат120")) {
+            compose.onNodeWithTag("prices-search").performTextReplacement(query)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText(other).fetchSemanticsNodes().isEmpty()
+            }
+        }
+        compose.onNodeWithTag("prices-search").performImeAction()
+        compose.onNodeWithText(name).performClick()
+        assertEquals(exactProduct, openedProduct)
     }
 
     @Test fun compactPriceHistoryCombinesPricesAndDoesNotNavigateToOrder() {

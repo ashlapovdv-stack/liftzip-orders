@@ -72,6 +72,7 @@ import ru.liftzip.orders.domain.model.SaveGroupCostsCommand
 import ru.liftzip.orders.domain.model.SaveOrderCommand
 import ru.liftzip.orders.domain.model.SettlementGroup
 import ru.liftzip.orders.domain.repository.OrdersRepository
+import ru.liftzip.orders.domain.search.SearchQuery
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -152,15 +153,23 @@ class RoomOrdersRepository(
     }
 
     override fun observeOrders(query: String, filter: OrdersFilter, limit: Int): Flow<List<OrderSummary>> {
-        val needle = query.searchKey()
-        val source = if (needle.isEmpty()) dao.observeOrders(filter.name, limit.coerceAtLeast(1))
+        val search = SearchQuery(query)
+        val maxResults = limit.coerceAtLeast(1)
+        val source = if (search.isEmpty) dao.observeOrders(filter.name, maxResults)
         else combine(dao.observeOrders(filter.name, -1), dao.observeOrderSearchLines()) { orders, lines ->
-            val matchingOrders = lines.asSequence().filter {
-                it.productNameSnapshot.searchKey().contains(needle) || it.articleSnapshot.orEmpty().searchKey().contains(needle)
-            }.map { it.orderId }.toHashSet()
-            orders.asSequence().filter {
-                it.id in matchingOrders || it.counterparty.searchKey().contains(needle) || it.number.toString().contains(needle)
-            }.take(limit.coerceAtLeast(1)).toList()
+            val linesByOrder = lines.groupBy { it.orderId }
+            orders.mapNotNull { order ->
+                val fields = buildList<String?> {
+                    add(order.counterparty)
+                    add(order.number.toString())
+                    add("Заказ №${order.number}")
+                    for (line in linesByOrder[order.id].orEmpty()) {
+                        add(line.productNameSnapshot)
+                        add(line.articleSnapshot)
+                    }
+                }
+                search.rank(fields)?.let { order to it }
+            }.sortedBy { it.second }.take(maxResults).map { it.first }
         }
         return source.map { orders ->
             database.withTransaction {
@@ -237,12 +246,16 @@ class RoomOrdersRepository(
         }.flowOn(Dispatchers.IO)
 
     override fun observeProducts(query: String, limit: Int): Flow<List<Product>> {
-        val needle = query.searchKey()
-        return dao.observeProducts(if (needle.isEmpty()) limit.coerceAtLeast(1) else -1)
-            .map { items -> items.asSequence().filter { product ->
-                needle.isEmpty() || listOf(product.name, product.article, product.normalizedArticle, product.aliasesJson, product.brand)
-                    .any { it.orEmpty().searchKey().contains(needle) }
-            }.take(limit.coerceAtLeast(1)).map { it.toDomain() }.toList() }
+        val search = SearchQuery(query)
+        val maxResults = limit.coerceAtLeast(1)
+        return dao.observeProducts(if (search.isEmpty) maxResults else -1)
+            .map { items ->
+                val matches = if (search.isEmpty) items else items.mapNotNull { product ->
+                    search.rank(listOf(product.name, product.article, product.normalizedArticle, product.aliasesJson, product.brand))
+                        ?.let { product to it }
+                }.sortedBy { it.second }.take(maxResults).map { it.first }
+                matches.map { it.toDomain() }
+            }
             .flowOn(Dispatchers.IO)
     }
 
@@ -719,7 +732,7 @@ class RoomOrdersRepository(
             return dao.getProduct(id.toString()) ?: throw DomainValidationException("Выбранный товар не найден")
         }
         val normalized = normalizeArticle(draft.article)
-        dao.reusableProducts(normalized).firstOrNull { it.name.searchKey() == draft.productName.searchKey() }?.let { return it }
+        dao.reusableProducts(normalized).firstOrNull { it.name.productIdentityKey() == draft.productName.productIdentityKey() }?.let { return it }
         val product = ProductEntity(
             id = UUID.randomUUID().toString(), name = draft.productName.trim(), article = draft.article?.trim()?.ifEmpty { null },
             normalizedArticle = normalized, brand = null, aliasesJson = "[]", createdAt = now.epoch(),
@@ -838,4 +851,4 @@ class RoomOrdersRepository(
     else throw DomainValidationException("Заказ не найден")
 }
 
-private fun String.searchKey(): String = Normalizer.normalize(trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+private fun String.productIdentityKey(): String = Normalizer.normalize(trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)

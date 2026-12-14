@@ -57,6 +57,7 @@ import ru.liftzip.orders.app.ui.formatDateTime
 import ru.liftzip.orders.app.ui.keepVisibleWithKeyboard
 import ru.liftzip.orders.domain.model.OrderProblem
 import ru.liftzip.orders.domain.repository.OrdersRepository
+import ru.liftzip.orders.domain.search.SearchQuery
 import java.util.UUID
 
 private class OrderControlViewModel(private val repository: OrdersRepository, orderId: UUID? = null) : ViewModel() {
@@ -114,11 +115,11 @@ internal fun OrderControlScreen(repository: OrdersRepository, onOpenOrder: (UUID
     val all = problems.orEmpty()
     val activeCount = all.count { it.active }
     val visible = remember(problems, query, showResolved) {
-        val needle = query.trim()
-        problems.orEmpty().filter { problem ->
-            problem.active != showResolved && listOf(problem.orderTitle, problem.orderNumber.toString(),
-                problem.reason, problem.comment, problem.resolution).any { it.contains(needle, ignoreCase = true) }
-        }
+        val search = SearchQuery(query)
+        problems.orEmpty().mapNotNull { problem ->
+            if (problem.active == showResolved) null else search.rank(listOf(problem.orderTitle, problem.orderNumber.toString(), "Заказ №${problem.orderNumber}",
+                problem.reason, problem.comment, problem.resolution))?.let { problem to it }
+        }.sortedBy { it.second }.map { it.first }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CompactSearchField(query, { query = it }, "Поиск заказа или причины", "Поиск проблемных заказов", "control-search")

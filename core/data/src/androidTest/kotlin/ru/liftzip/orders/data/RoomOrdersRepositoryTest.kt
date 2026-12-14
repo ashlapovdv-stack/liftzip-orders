@@ -307,6 +307,38 @@ class RoomOrdersRepositoryTest {
         assertEquals(2, repository.observeOrders("контактор", ru.liftzip.orders.domain.model.OrdersFilter.ALL, 10).first().size)
     }
 
+    @Test fun priceAndOrderSearchFindEquivalentModelBeforePrefixWithoutMergingProducts() = runTest {
+        val source = orderCommand()
+        suspend fun saveModel(model: String, article: String): UUID = repository.saveOrder(source.copy(
+            commandId = UUID.randomUUID(), counterparty = "Заказ $model",
+            lines = listOf(source.lines.single().copy(productName = "Контроллер $model", article = article)),
+        ))
+        val exactOrder = saveModel("AT-120", "TEST-123")
+        val otherOrder = saveModel("AT-121", "TEST-124")
+        val longerOrder = saveModel("AT-1200", "TEST-125")
+        val exactProduct = repository.observeOrder(exactOrder).first()!!.lines.single().productId
+        val filter = ru.liftzip.orders.domain.model.OrdersFilter.ALL
+
+        for (query in listOf("АТ", "AT", "Ат120", "AT-120", "AT 120", "ТЕSТ123")) {
+            assertTrue(query, repository.observeProducts(query, 100).first().any { it.id == exactProduct })
+            assertTrue(query, repository.observeOrders(query, filter, 100).first().any { it.order.id == exactOrder })
+        }
+        assertEquals(exactProduct, repository.observeProducts("Ат120", 1).first().single().id)
+        assertEquals(exactOrder, repository.observeOrders("Ат120", filter, 1).first().single().order.id)
+        assertEquals(setOf(exactOrder, longerOrder), repository.observeOrders("AT120", filter, 100).first().map { it.order.id }.toSet())
+        assertEquals(otherOrder, repository.observeOrders("АТ121", filter, 100).first().single().order.id)
+        assertEquals(exactOrder, repository.observeOrders("контролер ТЕSТ123", filter, 100).first().single().order.id)
+        assertEquals(exactOrder, repository.observeProductHistory(exactProduct).first()!!.lines.single().order.id)
+        assertEquals(3, repository.observeProducts("", 100).first().size)
+
+        val equivalentOrder = saveModel("АТ120", "ТЕSТ123")
+        val equivalentProduct = repository.observeOrder(equivalentOrder).first()!!.lines.single().productId
+        assertNotEquals(exactProduct, equivalentProduct)
+        assertEquals(setOf(exactProduct, equivalentProduct), repository.observeProducts("TEST123", 100).first().map { it.id }.toSet())
+        assertEquals(exactOrder, repository.observeProductHistory(exactProduct).first()!!.lines.single().order.id)
+        assertEquals(equivalentOrder, repository.observeProductHistory(equivalentProduct).first()!!.lines.single().order.id)
+    }
+
     @Test fun deliveryUsesFilterBeforeLimit() = runTest {
         val old = repository.saveOrder(orderCommand())
         val groupId = repository.observeOrder(old).first()!!.group.id

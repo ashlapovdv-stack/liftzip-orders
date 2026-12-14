@@ -68,6 +68,7 @@ import ru.liftzip.orders.domain.model.ReceiptPosition
 import ru.liftzip.orders.domain.model.ReceiptProgress
 import ru.liftzip.orders.domain.model.ReceiptState
 import ru.liftzip.orders.domain.repository.OrdersRepository
+import ru.liftzip.orders.domain.search.SearchQuery
 import java.util.UUID
 
 private val PartialBackground = Color(0xFFFFEDBE)
@@ -145,30 +146,29 @@ internal fun ReceiptScreen(repository: OrdersRepository, onOpenOrder: (UUID) -> 
     var filter by rememberSaveable { mutableStateOf(ReceiptFilter.AWAITING) }
     var accepting by remember { mutableStateOf<ReceiptPosition?>(null) }
     var acceptingEmptyOrder by remember { mutableStateOf<Order?>(null) }
-    val filtered = remember(positions, query, filter) {
-        val needle = query.trim().lowercase()
-        positions.orEmpty().filter { position ->
+    val search = remember(query) { SearchQuery(query) }
+    val filtered = remember(positions, search, filter) {
+        positions.orEmpty().mapNotNull { position ->
             val matchesFilter = when (filter) {
                 ReceiptFilter.AWAITING -> !position.progress.complete
                 ReceiptFilter.IN_DELIVERY -> position.inDelivery
                 ReceiptFilter.ALL -> true
             }
-            matchesFilter &&
-                listOf(position.name, position.article.orEmpty(), position.orderTitle, position.orderNumber.toString())
-                    .any { it.lowercase().contains(needle) }
-        }
+            if (!matchesFilter) null else search.rank(
+                listOf(position.name, position.article, position.orderTitle, position.orderNumber.toString(), "Заказ №${position.orderNumber}"),
+            )?.let { position to it }
+        }.sortedBy { it.second }.map { it.first }
     }
     val emptyOrders = snapshot?.emptyOrders.orEmpty()
-    val filteredEmptyOrders = remember(emptyOrders, query, filter) {
-        val needle = query.trim().lowercase()
-        emptyOrders.filter { order ->
+    val filteredEmptyOrders = remember(emptyOrders, search, filter) {
+        emptyOrders.mapNotNull { order ->
             val matchesFilter = when (filter) {
                 ReceiptFilter.AWAITING -> !order.fulfillment.received
                 ReceiptFilter.IN_DELIVERY -> order.fulfillment.stage == OrderStage.IN_DELIVERY
                 ReceiptFilter.ALL -> true
             }
-            matchesFilter && listOf(order.counterparty, order.number.toString()).any { it.lowercase().contains(needle) }
-        }
+            if (!matchesFilter) null else search.rank(listOf(order.counterparty, order.number.toString(), "Заказ №${order.number}"))?.let { order to it }
+        }.sortedBy { it.second }.map { it.first }
     }
     val focusManager = LocalFocusManager.current
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
