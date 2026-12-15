@@ -796,7 +796,8 @@ class GroupDetailScreenTest {
                 lines = listOf(OrderLineDraft(productName = target, quantity = BigDecimal.ONE,
                     saleUnitPrice = BigDecimal("800"), zeroSalePriceConfirmed = true,
                     purchaseUnitPrice = BigDecimal("300"), purchaseCurrency = Currency.CNY,
-                    purchaseRate = BigDecimal.TEN, deliveryWeight = BigDecimal("42"), deliveryTariff = BigDecimal("25")))))
+                    purchaseRate = BigDecimal.TEN, deliveryWeight = BigDecimal("42"), deliveryTariff = BigDecimal("25"),
+                    deliveryPlanDate = LocalDate.parse("2026-11-12")))))
             repository.observeOrder(id).first()!!.lines.single().productId
         }
         fun current() = runBlocking { repository.observeOrder(orderId).first()!!.lines.single() }

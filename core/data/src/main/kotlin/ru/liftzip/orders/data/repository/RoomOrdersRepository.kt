@@ -588,8 +588,9 @@ class RoomOrdersRepository(
                 if (formed && old != null) {
                     // Closed position data is owned by editPosition and receipt operations.
                     val sale = draft.saleUnitPrice?.let { Money.fromRubles(it).minorUnits }
-                    return@map if (sale == old.saleUnitPriceMinor) old else old.copy(
-                        saleUnitPriceMinor = sale, revision = old.revision + 1, updatedAt = now.epoch())
+                    val comment = draft.comment.ifBlank { null }
+                    return@map if (sale == old.saleUnitPriceMinor && comment == old.comment) old else old.copy(
+                        saleUnitPriceMinor = sale, comment = comment, revision = old.revision + 1, updatedAt = now.epoch())
                 }
                 val product = resolveProduct(draft, now)
                 val receipt = ReceiptProgress(draft.quantity).let { initial ->
@@ -621,8 +622,9 @@ class RoomOrdersRepository(
             dao.deleteRemovedLines(orderId, resolvedLines.map { it.id })
             resolvedLines.forEach { line ->
                 if (formed) {
-                    if (line !in oldLines) {
-                        dao.updateLine(line)
+                    val previous = oldLines.single { it.id == line.id }
+                    if (line != previous) dao.updateLine(line)
+                    if (line.saleUnitPriceMinor != previous.saleUnitPriceMinor) {
                         if (line.saleUnitPriceMinor != null && line.quantity != null)
                             upsertPriceRecord(order, line, PriceEventType.SALE, now)
                         else dao.deletePriceRecord(line.id, PriceEventType.SALE.name)

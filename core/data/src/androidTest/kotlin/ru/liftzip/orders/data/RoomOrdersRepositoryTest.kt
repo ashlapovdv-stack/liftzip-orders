@@ -191,7 +191,7 @@ class RoomOrdersRepositoryTest {
             reopen()
             val draft = orderCommand()
             val source = draft.lines.single().copy(images = listOf(byteArrayOf(1,2,3)),
-                deliveryWeight = BigDecimal("7"), deliveryTariff = BigDecimal("25"),
+                deliveryWeight = BigDecimal("7"), deliveryTariff = BigDecimal("25"), deliveryPlanDate = draft.date,
                 comment = "Оставить", productUrl = "https://example.org/1")
             val id = repository.saveOrder(draft.copy(lines = listOf(source), orderRate = BigDecimal.TEN))
             val other = repository.saveOrder(orderCommand().copy(orderRate = BigDecimal.TEN,
@@ -251,7 +251,7 @@ class RoomOrdersRepositoryTest {
             correct(fields.copy(url = "https://example.org/2"))
             assertEquals(4, details().history.count { it.changeType == "UPDATED" })
             try {
-                repository.saveOrder(orderCommand().copy(orderId = id,
+                repository.saveOrder(orderCommand().copy(orderId = id, orderRate = BigDecimal.TEN,
                     lines = listOf(source.copy(id = line.id, productId = target, purchaseUnitPrice = BigDecimal("1")))))
                 throw AssertionError("Unexpected implicit relink")
             } catch (_: ru.liftzip.orders.domain.model.DomainValidationException) { }
