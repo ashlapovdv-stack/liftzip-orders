@@ -30,9 +30,9 @@ object OrderMailDraftFactory {
                 append(index + 1).append(".\n")
                 append("Временная ссылка: ").append(line.temporaryProductUrl.orEmpty()).append("\n")
                 append("Постоянная ссылка: ").append(line.productUrl.orEmpty()).append("\n")
-                append("Наименование: ").append(line.productNameSnapshot).append("\n")
-                append("Количество: ").append(line.quantity?.stripTrailingZeros()?.toPlainString() ?: "—")
-                if (line.comment.isNotBlank()) append("\nКомментарий к позиции:\n").append(line.comment)
+                append("\nНаименование:\n").append(line.productNameSnapshot).append("\n")
+                append("Количество: ").append(line.quantity?.stripTrailingZeros()?.toPlainString()?.let { "$it шт" } ?: "—")
+                if (line.comment.isNotBlank()) append("\n\nКомментарий к позиции:\n").append(line.comment)
             }
         }.joinToString("\n\n")
         val bodyWithComment = buildString {

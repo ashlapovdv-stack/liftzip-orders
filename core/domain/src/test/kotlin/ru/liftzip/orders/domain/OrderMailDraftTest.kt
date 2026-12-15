@@ -33,12 +33,32 @@ class OrderMailDraftTest {
         val body = OrderMailDraftFactory.create(details.copy(lines = listOf(line, second))).body
 
         assertEquals(
-            "1.\nВременная ссылка: \nПостоянная ссылка: \nНаименование: Контактор\nКоличество: 1" +
-                "\nКомментарий к позиции:\nКатушка 110 В\nПроверить маркировку" +
-                "\n\n2.\nВременная ссылка: \nПостоянная ссылка: \nНаименование: Трос\nКоличество: 1" +
+            "1.\nВременная ссылка: \nПостоянная ссылка: \n\nНаименование:\nКонтактор\nКоличество: 1 шт" +
+                "\n\nКомментарий к позиции:\nКатушка 110 В\nПроверить маркировку" +
+                "\n\n2.\nВременная ссылка: \nПостоянная ссылка: \n\nНаименование:\nТрос\nКоличество: 1 шт" +
                 "\n\nКомментарий к заказу:\nОбщий текст",
             body,
         )
+    }
+
+    @Test fun shareDraftSeparatesNameAndCommentAndAddsUnitsOnlyToKnownQuantities() {
+        val details = details("")
+        val line = OrderLine(
+            UUID.randomUUID(), details.order.id, UUID.randomUUID(), "Блок контактов", null,
+            BigDecimal("20.00"), null, null, null, null, Instant.EPOCH, Instant.EPOCH, 0,
+            temporaryProductUrl = "【淘宝】https://e.tb.cn/test", productUrl = "https://example.org/item",
+            comment = "Проверить модель", images = listOf(byteArrayOf(1)),
+        )
+        val draft = OrderMailDraftFactory.create(details.copy(lines = listOf(line)))
+        assertEquals(
+            "1.\nВременная ссылка: 【淘宝】https://e.tb.cn/test\nПостоянная ссылка: https://example.org/item" +
+                "\n\nНаименование:\nБлок контактов\nКоличество: 20 шт\n\nКомментарий к позиции:\nПроверить модель",
+            draft.body,
+        )
+        assertEquals(line.id, draft.attachments.single().lineId)
+        val missing = line.copy(quantity = null, comment = "")
+        val body = OrderMailDraftFactory.create(details.copy(lines = listOf(missing))).body
+        assertEquals("Количество: —", body.substringAfterLast('\n'))
     }
 
     @Test fun repairsLegacyFooterAndKeepsAnyOtherDraftText() {
