@@ -300,6 +300,13 @@ data class OrderLineDraft(
     val comment: String = "",
 )
 
+data class PositionText(val name: String, val article: String, val temporaryUrl: String, val url: String)
+
+sealed interface PositionEdit {
+    data class Correct(val expected: PositionText, val replacement: PositionText) : PositionEdit
+    data class ConfirmRelink(val targetId: UUID) : PositionEdit
+}
+
 data class SaveOrderCommand(
     val commandId: UUID,
     val orderId: UUID? = null,
@@ -313,7 +320,6 @@ data class SaveOrderCommand(
     val manualDeliveryPrice: BigDecimal? = null,
     val orderRate: BigDecimal? = null,
     val creationId: UUID? = null,
-    val correctedLineIds: Set<UUID> = emptySet(),
 )
 
 data class SaveGroupCostsCommand(

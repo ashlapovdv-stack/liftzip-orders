@@ -762,7 +762,8 @@ class GroupDetailScreenTest {
         compose.onNodeWithContentDescription("ZIP-код").performScrollTo().performTextReplacement("ZIP-123")
         compose.onNodeWithContentDescription("Постоянная ссылка").performScrollTo()
             .performTextReplacement("https://example.org/123")
-        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Сохранить правку").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("position-editor").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Тормоз ZT66").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Редактировать позицию").assertIsDisplayed()
         compose.onNodeWithText("Готово").performClick()
@@ -772,10 +773,11 @@ class GroupDetailScreenTest {
         }
         val saved = runBlocking { repository.observeOrder(orderId).first()!! }
         val line = saved.lines.single()
+        assertEquals(original.productId, line.productId)
         assertEquals(original.id, line.id)
         assertEquals("https://example.org/123", line.productUrl)
         val history = runBlocking { repository.observeProductHistory(line.productId).first()!! }
-        assertEquals(original.id, history.lines.single().sourceLineId)
+        assertEquals(1, history.lines.count { it.sourceLineId == original.id })
         val change = saved.history.first { it.changeType == "UPDATED" }
         org.junit.Assert.assertTrue(change.beforeJson!!.contains("Тестовая позиция"))
         org.junit.Assert.assertTrue(change.afterJson!!.contains("Тормоз ZT66"))
@@ -783,6 +785,43 @@ class GroupDetailScreenTest {
         assertEquals("Тестовая позиция", runBlocking {
             repository.observeOrder(orderIds[1]).first()!!.lines.single().productNameSnapshot
         })
+    }
+
+    @Test fun relinkNeedsConfirmationAndKeepsPositionFields() {
+        val target = "Другой товар"
+        val targetId = runBlocking {
+            val id = repository.saveOrder(SaveOrderCommand(commandId = UUID.randomUUID(),
+                date = LocalDate.parse("2026-11-12"), counterparty = "Поставщик", orderRate = BigDecimal.TEN,
+                receivedPayment = BigDecimal.ZERO, costsConfirmed = false, costs = emptyList(),
+                lines = listOf(OrderLineDraft(productName = target, quantity = BigDecimal.ONE,
+                    saleUnitPrice = BigDecimal("800"), zeroSalePriceConfirmed = true,
+                    purchaseUnitPrice = BigDecimal("300"), purchaseCurrency = Currency.CNY,
+                    purchaseRate = BigDecimal.TEN, deliveryWeight = BigDecimal("42"), deliveryTariff = BigDecimal("25")))))
+            repository.observeOrder(id).first()!!.lines.single().productId
+        }
+        fun current() = runBlocking { repository.observeOrder(orderId).first()!!.lines.single() }
+        val original = current()
+        showOrder = true
+        showScreen(1f)
+        compose.onNodeWithText("Тестовая позиция").performScrollTo().performClick()
+        fun choose() {
+            compose.onNodeWithText("Сменить товар в каталоге").performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(target).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(target).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Подтвердить смену").fetchSemanticsNodes().isNotEmpty() }
+        }
+        choose()
+        compose.onNodeWithText("Отмена").performClick()
+        assertEquals(original, current())
+        choose()
+        compose.onNodeWithText("Подтвердить смену").performClick()
+        compose.waitUntil(10_000) { current().productId == targetId }
+        val result = current()
+        assertEquals(original.productNameSnapshot, result.productNameSnapshot)
+        assertEquals(original.purchaseUnitPrice, result.purchaseUnitPrice)
+        assertEquals(original.deliveryWeight, result.deliveryWeight)
+        val event = runBlocking { repository.observeOrder(orderId).first()!!.history.first { it.changeType == "PRODUCT_RELINKED" } }
+        org.junit.Assert.assertTrue(event.positionChanges().contains("Тестовая позиция → Другой товар"))
     }
 
     @Test fun lockedPositionAllowsSelectionAndCopy() {

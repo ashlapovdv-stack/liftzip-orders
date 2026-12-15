@@ -24,6 +24,9 @@ import ru.liftzip.orders.domain.model.SaveOrderCommand
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.UUID
+import ru.liftzip.orders.domain.model.PositionText
+import ru.liftzip.orders.domain.model.PositionEdit
+import ru.liftzip.orders.domain.model.Currency
 
 @RunWith(AndroidJUnit4::class)
 class RoomOrdersRepositoryTest {
@@ -175,31 +178,94 @@ class RoomOrdersRepositoryTest {
         assertNotEquals(details.lines[0].id, details.lines[1].id)
     }
 
-    @Test fun explicitCorrectionKeepsReceiptAndOnlyMovesTheSelectedHistoryLine() = runTest {
-        val command = orderCommand()
-        val id = repository.saveOrder(command)
-        val details = repository.observeOrder(id).first()!!
-        repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), details.group.id))
-        val line = details.lines.single()
-        repository.setLineReceipt(line.id, line.receipt, line.receipt.receivedAll())
-        val edit = command.copy(orderId = id, commandId = UUID.randomUUID(),
-            lines = listOf(command.lines.single().copy(id = line.id, productName = "Исправлено", article = "ZIP-1")))
+    @Test fun closedPositionSurvivesReopenAndRelinksOnlyItsExistingRecords() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "position-${UUID.randomUUID()}.db"
+        suspend fun reopen() {
+            database.close()
+            database = Room.databaseBuilder(context, OrdersDatabase::class.java, dbName).build()
+            repository = RoomOrdersRepository(database)
+            repository.initialize()
+        }
         try {
-            repository.saveOrder(edit)
-            throw AssertionError("Correction without pencil was accepted")
-        } catch (_: ru.liftzip.orders.domain.model.DomainValidationException) { }
-        val allowed = edit.copy(correctedLineIds = setOf(line.id))
-        repository.saveOrder(allowed)
-        repository.saveOrder(allowed)
-        val saved = repository.observeOrder(id).first()!!
-        val result = saved.lines.single()
-        assertTrue(result.receiptComplete)
-        assertEquals(0, BigDecimal.ONE.compareTo(result.receivedQuantity!!))
-        assertEquals(line.id, result.id)
-        assertNotEquals(line.productId, result.productId)
-        assertTrue(repository.observeProductHistory(line.productId).first()!!.lines.isEmpty())
-        assertEquals(line.id, repository.observeProductHistory(result.productId).first()!!.lines.single().sourceLineId)
-        assertEquals(1, saved.history.count { it.changeType == "UPDATED" })
+            reopen()
+            val draft = orderCommand()
+            val source = draft.lines.single().copy(images = listOf(byteArrayOf(1,2,3)),
+                deliveryWeight = BigDecimal("7"), deliveryTariff = BigDecimal("25"),
+                comment = "Оставить", productUrl = "https://example.org/1")
+            val id = repository.saveOrder(draft.copy(lines = listOf(source), orderRate = BigDecimal.TEN))
+            val other = repository.saveOrder(orderCommand().copy(orderRate = BigDecimal.TEN,
+                lines = listOf(source.copy(productName = "Другой", article = "ZIP-999",
+                    purchaseUnitPrice = BigDecimal("888"), purchaseCurrency = Currency.CNY,
+                    purchaseRate = BigDecimal.TEN, deliveryWeight = BigDecimal("22"),
+                    images = listOf(byteArrayOf(9,8))))))
+            val target = repository.observeOrder(other).first()!!.lines.single().productId
+            suspend fun details() = repository.observeOrder(id).first()!!
+            val groupId = details().group.id
+            repository.finishGroup(FinishGroupCommand(UUID.randomUUID(), groupId))
+            val original = details().lines.single()
+            repository.setLineReceipt(original.id, original.receipt, original.receipt.receivedAll())
+            repository.setOrderAction(id, ru.liftzip.orders.domain.model.OrderAction.WITHDRAWN, true)
+            val baseline = details()
+            val line = baseline.lines.single()
+            suspend fun totals() = repository.observeGroup(groupId).first()!!.orders.single { it.order.id == id }.calculation
+            val beforeTotals = totals()
+            suspend fun prices(product: UUID) = repository.observeProductHistory(product).first()!!
+                .lines.single { it.sourceLineId == line.id }
+            val initial = prices(line.productId)
+            val productBefore = repository.catalogProduct(line.productId)
+            suspend fun checkSaved(product: UUID) {
+                val now = details()
+                val saved = now.lines.single()
+                assertEquals(line.id, saved.id)
+                assertEquals(product, saved.productId)
+                assertTrue(saved.images.single().contentEquals(byteArrayOf(1,2,3)))
+                assertEquals(line.copy(images = emptyList()), saved.copy(images = emptyList(),
+                    productId = line.productId, productNameSnapshot = line.productNameSnapshot,
+                    articleSnapshot = line.articleSnapshot, productUrl = line.productUrl,
+                    temporaryProductUrl = line.temporaryProductUrl, revision = line.revision, updatedAt = line.updatedAt))
+                assertEquals(baseline.order.fulfillment, now.order.fulfillment)
+                assertEquals(beforeTotals, totals())
+                val row = prices(product)
+                assertEquals(initial.sale!!.record.id, row.sale!!.record.id)
+                assertEquals(initial.purchase!!.record.id, row.purchase!!.record.id)
+                assertEquals(0, BigDecimal("100").compareTo(row.sale!!.record.price))
+                assertEquals(0, BigDecimal("50").compareTo(row.purchase!!.record.price))
+                assertEquals(Currency.RUB, row.purchase!!.record.currency)
+                assertEquals(2, database.backupDao().allPriceRecords().count { it.sourceLineId == line.id.toString() })
+                assertEquals(productBefore, repository.catalogProduct(line.productId))
+            }
+            var fields = PositionText("Товар", "TEST-1", "", "https://example.org/1")
+            suspend fun correct(next: PositionText) {
+                repository.editPosition(id, line.id, line.productId, PositionEdit.Correct(fields, next))
+                fields = next
+                reopen()
+                checkSaved(line.productId)
+                val saved = details().lines.single()
+                assertEquals(fields, PositionText(saved.productNameSnapshot, saved.articleSnapshot.orEmpty(),
+                    saved.temporaryProductUrl.orEmpty(), saved.productUrl.orEmpty()))
+            }
+            correct(fields.copy(name = "Новое имя"))
+            correct(fields.copy(article = "ZIP-2"))
+            correct(fields.copy(temporaryUrl = "https://e.tb.cn/test"))
+            correct(fields.copy(url = "https://example.org/2"))
+            assertEquals(4, details().history.count { it.changeType == "UPDATED" })
+            try {
+                repository.saveOrder(orderCommand().copy(orderId = id,
+                    lines = listOf(source.copy(id = line.id, productId = target, purchaseUnitPrice = BigDecimal("1")))))
+                throw AssertionError("Unexpected implicit relink")
+            } catch (_: ru.liftzip.orders.domain.model.DomainValidationException) { }
+            repository.editPosition(id, line.id, line.productId, PositionEdit.ConfirmRelink(target))
+            reopen()
+            checkSaved(target)
+            assertEquals(fields.name, details().lines.single().productNameSnapshot)
+            assertTrue(repository.observeProductHistory(line.productId).first()!!.lines.isEmpty())
+            assertEquals(2, repository.observeProductHistory(target).first()!!.lines.size)
+            assertEquals(1, details().history.count { it.changeType == "PRODUCT_RELINKED" })
+        } finally {
+            database.close()
+            context.deleteDatabase(dbName)
+        }
     }
 
     @Test fun closedGroupRejectsHiddenSaleChanges() = runTest {

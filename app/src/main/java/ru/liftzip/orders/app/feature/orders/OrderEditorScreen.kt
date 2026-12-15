@@ -143,6 +143,8 @@ import ru.liftzip.orders.app.ui.label
 import ru.liftzip.orders.app.ui.formatDate
 import ru.liftzip.orders.app.ui.formatDateTime
 import ru.liftzip.orders.domain.model.Currency
+import ru.liftzip.orders.domain.model.PositionEdit
+import ru.liftzip.orders.domain.model.Product
 import ru.liftzip.orders.domain.repository.OrdersRepository
 import java.time.Instant
 import java.time.LocalDate
@@ -261,7 +263,7 @@ fun OrderEditorScreen(
     BackHandler(enabled = enlargedPhoto == null) {
         when {
             confirmDeletePhoto != null -> confirmDeletePhoto = null
-            editingLine != null -> closePosition()
+            editingLine != null -> if (!state.saving) closePosition()
             else -> if (model.requestBack()) onBack()
         }
     }
@@ -457,12 +459,13 @@ fun OrderEditorScreen(
                     if (historyExpanded) state.history.forEach { event ->
                         val action = when (event.changeType) {
                             "LINE_RECEIPT_UPDATED" -> "Приёмка товара"
+                            "PRODUCT_RELINKED" -> "Смена товара в каталоге"
                             "UPDATED" -> "Изменение заказа"
                             "CREATED" -> "Создание заказа"
                             else -> event.changeType
                         }
                         Text("${event.eventAt.formatDateTime()} · $action", style = MaterialTheme.typography.bodySmall)
-                        if (event.changeType == "UPDATED") {
+                        if (event.changeType == "UPDATED" || event.changeType == "PRODUCT_RELINKED") {
                             val changes by rememberLoaded("", event.id) {
                                 withContext(Dispatchers.Default) { event.positionChanges() }
                             }
@@ -485,36 +488,73 @@ fun OrderEditorScreen(
 
         positionIndex?.let { index ->
             PositionEditorOverlay(title = "Позиция ${index + 1}") {
-                val line = state.lines[index]
-                var correcting by remember(line.editorId) { mutableStateOf(false) }
-                val editable = !state.salesLocked || correcting
+                val original = state.lines[index]
+                var draft by remember(original.editorId) { mutableStateOf<EditorLineDraft?>(null) }
+                var choosing by remember(original.editorId) { mutableStateOf(false) }
+                var pending by remember(original.editorId) { mutableStateOf<Pair<Product, Product>?>(null) }
+                val line = draft ?: original
+                val correcting = draft != null
+                val editable = !state.salesLocked || (correcting && !state.saving)
+                fun changeText(transform: (EditorLineDraft) -> EditorLineDraft) {
+                    if (!state.salesLocked) model.updateLine(index, transform)
+                    else if (editable) draft = transform(line)
+                }
+                if (choosing) ProductCatalogDialog(repository, onDismiss = { choosing = false }, onSelect = { target ->
+                    val old = repository.catalogProduct(requireNotNull(original.productId))
+                    if (old.id != target.id) pending = old to target
+                    choosing = false
+                })
+                pending?.let { (old, target) ->
+                    fun Product.label() = listOfNotNull(name, article).joinToString(" · ")
+                    AlertDialog(
+                        onDismissRequest = { pending = null },
+                        title = { Text("Сменить товар в каталоге?") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Text("Было — ${old.label()}\nСтанет — ${target.label()}")
+                                Text("После подтверждения запись исчезнет из истории цен прежнего товара и появится в истории «${target.label()}». Данные позиции сохранятся.",
+                                    modifier = Modifier.padding(top = 12.dp))
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = {
+                            pending = null
+                            model.savePosition(original, PositionEdit.ConfirmRelink(target.id), ::closePosition)
+                        }) { Text("Подтвердить смену") } },
+                        dismissButton = { TextButton(onClick = { pending = null }) { Text("Отмена") } },
+                    )
+                }
                 Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp).testTag("position-editor")) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Позиция ${index + 1}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         if (state.salesLocked && !correcting) {
                             IconButton(onClick = {
-                                model.allowCorrection(line.editorId)
-                                correcting = true
+                                draft = original
                             }) {
                                 Icon(Icons.Default.Edit, "Редактировать позицию", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        TextButton(onClick = ::closePosition) { Text("Готово") }
+                        if (correcting) {
+                            TextButton(enabled = !state.saving, onClick = { draft = null }) { Text("Отмена") }
+                            TextButton(enabled = !state.saving && line.name.isNotBlank(), onClick = {
+                                model.savePosition(original, PositionEdit.Correct(original.positionText(), line.positionText()), ::closePosition)
+                            }) { Text("Сохранить правку") }
+                        } else TextButton(enabled = !state.saving, onClick = ::closePosition) { Text("Готово") }
                     }
                     Column(
                         Modifier.weight(1f).padding(bottom = 4.dp).testTag("position-scroll").verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (correcting) {
-                            Text("После правки нажмите «Готово» и сохраните заказ. Изменения попадут в историю.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
+                        state.generalError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         CompactItemSection {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Товар", style = MaterialTheme.typography.titleSmall)
-                                TextButton(onClick = { catalogLine = line.editorId }, enabled = editable) { Text("Из каталога") }
+                                if (!state.salesLocked) {
+                                    TextButton(onClick = { catalogLine = line.editorId }) { Text("Из каталога") }
+                                } else if (!correcting) {
+                                    TextButton(enabled = !state.saving, onClick = { choosing = true }) { Text("Сменить товар в каталоге") }
+                                }
                             }
-                            CompactPositionField(line.name, { value -> model.updateLine(index) { it.copy(name = value.replace(productNameBreaks, " "), productId = null) } },
+                            CompactPositionField(line.name, { value -> changeText { it.copy(name = value.replace(productNameBreaks, " "), productId = if (state.salesLocked) it.productId else null) } },
                                 "Название товара", error = state.errors["line_${index}_name"], enabled = editable, maxLines = 4)
                             Spacer(Modifier.height(6.dp))
                             val docs by rememberLoaded(emptyList<java.io.File>(), line.editorId, documentsRevision) {
@@ -522,7 +562,7 @@ fun OrderEditorScreen(
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if (galleryButtonFixed) {
+                                if (galleryButtonFixed && !state.salesLocked) {
                                     GalleryAddTile { imageTarget = line.editorId; gallery.launch("image/*") }
                                     if (!state.mediaWriting) {
                                         OutlinedButton(onClick = {
@@ -545,7 +585,7 @@ fun OrderEditorScreen(
                                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    if (!galleryButtonFixed) {
+                                    if (!galleryButtonFixed && !state.salesLocked) {
                                         GalleryAddTile { imageTarget = line.editorId; gallery.launch("image/*") }
                                         if (!state.mediaWriting) {
                                     OutlinedButton(onClick = {
@@ -577,7 +617,7 @@ fun OrderEditorScreen(
                                             bitmap!!.asImageBitmap(), contentDescription = "Фото ${photoIndex + 1}",
                                             modifier = Modifier.fillMaxSize().clickable { enlargedPhoto = bytes }, contentScale = ContentScale.Crop,
                                         )
-                                        IconButton(
+                                        if (!state.salesLocked) IconButton(
                                             onClick = { confirmDeletePhoto = index to photoIndex },
                                             modifier = Modifier.align(Alignment.TopEnd).size(22.dp)
                                                 .background(Color.Transparent),
@@ -610,7 +650,7 @@ fun OrderEditorScreen(
                                                 Text(file.extension.uppercase(), style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.primary)
                                             }
-                                            IconButton(onClick = { confirmDeleteDocument = line.editorId to file },
+                                            if (!state.salesLocked) IconButton(onClick = { confirmDeleteDocument = line.editorId to file },
                                                 modifier = Modifier.align(Alignment.TopEnd).size(22.dp)) {
                                                 Icon(Icons.Default.DeleteOutline, "Удалить документ",
                                                     modifier = Modifier.size(17.dp), tint = Color(0xFFB71C1C))
@@ -619,13 +659,13 @@ fun OrderEditorScreen(
                                     }
                                 }
                             }
-                            CompactPositionField(line.article, { value -> model.updateLine(index) { it.copy(article = value, productId = null) } },
+                            CompactPositionField(line.article, { value -> changeText { it.copy(article = value, productId = if (state.salesLocked) it.productId else null) } },
                                 "ZIP-код", enabled = editable)
                             CompactPositionField(line.temporaryProductUrl, { value ->
-                                model.updateLine(index) { it.copy(temporaryProductUrl = value) }
+                                changeText { it.copy(temporaryProductUrl = value) }
                                 resolveJob?.cancel()
                                 resolvingLineId = null
-                                if (editable && TaobaoLinks.sharedUrl(value) != null) {
+                                if (!state.salesLocked && TaobaoLinks.sharedUrl(value) != null) {
                                     resolveJob = linkScope.launch {
                                         delay(600)
                                         resolvingLineId = line.editorId
@@ -641,7 +681,7 @@ fun OrderEditorScreen(
                                             val current = model.state.value
                                             val target = current.lines.indexOfFirst { it.editorId == line.editorId }
                                             val latestLine = current.lines.getOrNull(target)
-                                            if (resolved != null && (!current.salesLocked || line.editorId in current.correctedLineIds) &&
+                                            if (resolved != null && !current.salesLocked &&
                                                 latestLine?.temporaryProductUrl == value &&
                                                 latestLine.productUrl == line.productUrl
                                             ) {
@@ -658,17 +698,17 @@ fun OrderEditorScreen(
                                 }
                             }, "Временная ссылка", enabled = editable)
                             CompactPositionField(line.productUrl, { value ->
-                                model.updateLine(index) { it.copy(productUrl = value) }
+                                changeText { it.copy(productUrl = value) }
                             }, "Постоянная ссылка", enabled = editable)
                             val resolvingLink = resolvingLineId == line.editorId
                             if (resolvingLink) Text("Преобразование ссылки…", style = MaterialTheme.typography.labelSmall)
-                            if (editable && line.temporaryProductUrl.isNotBlank() &&
+                            if (!state.salesLocked && line.temporaryProductUrl.isNotBlank() &&
                                 line.productUrl.isBlank() && !resolvingLink) {
                                 TextButton(onClick = { browserLink = index to line.temporaryProductUrl }) {
                                     Text("Открыть ссылку для определения товара")
                                 }
                             }
-                            val canEditSalePrice = state.fulfillment.canEditSalePrice(state.groupState, state.carriedForward)
+                            val canEditSalePrice = !state.salesLocked && state.fulfillment.canEditSalePrice(state.groupState, state.carriedForward)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CompactPositionField(line.quantity, { value -> model.updateLine(index) { it.copy(quantity = value) } },
                                     "Количество", Modifier.weight(0.8f), error = state.errors["line_${index}_quantity"], enabled = !state.salesLocked, decimal = true)
@@ -686,7 +726,7 @@ fun OrderEditorScreen(
                             }
                             CompactPositionField(
                                 line.comment, { value -> model.updateLine(index) { it.copy(comment = value) } },
-                                "Комментарий к позиции", minLines = 2, maxLines = 3,
+                                "Комментарий к позиции", enabled = !state.salesLocked, minLines = 2, maxLines = 3,
                             )
                         }
                         CompactItemSection {
@@ -697,7 +737,7 @@ fun OrderEditorScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Currency.entries.forEach { currency ->
-                                        FilterChip(selected = line.purchaseCurrency == currency,
+                                        FilterChip(enabled = !state.salesLocked, selected = line.purchaseCurrency == currency,
                                             onClick = { model.updateLine(index) { it.copy(purchaseCurrency = currency) } },
                                             label = { Text(if (currency == Currency.RUB) "₽" else "¥") })
                                     }
@@ -706,15 +746,15 @@ fun OrderEditorScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.Bottom) {
                                 CompactPositionField(line.deliveryWeight, { value -> model.updateLine(index) { it.copy(deliveryWeight = value, deliveryPlanDate = LocalDate.now()) } },
-                                    "Вес, кг", Modifier.weight(1f), decimal = true)
+                                    "Вес, кг", Modifier.weight(1f), enabled = !state.salesLocked, decimal = true)
                                 CompactPositionField(line.deliveryTariff, { value -> model.updateLine(index) { it.copy(deliveryTariff = value, deliveryPlanDate = LocalDate.now()) } },
-                                    "Тариф, ¥/кг", Modifier.weight(1f), decimal = true)
+                                    "Тариф, ¥/кг", Modifier.weight(1f), enabled = !state.salesLocked, decimal = true)
                                 CompactPositionField(line.actualWeight, { value -> model.updateLine(index) { it.copy(actualWeight = value) } },
-                                    "Факт, кг", Modifier.weight(1f), decimal = true)
+                                    "Факт, кг", Modifier.weight(1f), enabled = !state.salesLocked, decimal = true)
                                 Column(Modifier.weight(1.2f)) {
                                     CompactPositionField(line.purchasePrice, { value -> model.updateLine(index) { it.copy(purchasePrice = value) } },
                                         "Закупка, " + (if (line.purchaseCurrency == Currency.RUB) "₽" else "¥"),
-                                        error = state.errors["line_" + index + "_purchase"], decimal = true)
+                                        error = state.errors["line_" + index + "_purchase"], enabled = !state.salesLocked, decimal = true)
                                 }
                             }
                             state.errors["line_" + index + "_delivery"]?.let { Text(it, color = MaterialTheme.colorScheme.error) }

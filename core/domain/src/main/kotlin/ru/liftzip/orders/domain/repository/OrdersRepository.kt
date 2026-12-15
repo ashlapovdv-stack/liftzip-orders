@@ -33,6 +33,9 @@ interface OrdersRepository {
     fun observeProducts(query: String, limit: Int = 100): Flow<List<Product>>
     fun observeProductHistory(productId: UUID): Flow<ProductPriceHistory?>
     suspend fun latestCatalogPosition(productId: UUID, excludeOrderId: UUID?): CatalogPositionSource?
+    suspend fun catalogProduct(id: UUID): Product
+    suspend fun editPosition(orderId: UUID, lineId: UUID, expectedProductId: UUID,
+        edit: ru.liftzip.orders.domain.model.PositionEdit)
     suspend fun deleteOrder(orderId: UUID)
     suspend fun saveOrder(command: SaveOrderCommand): UUID
     suspend fun setOrderAction(orderId: UUID, action: ru.liftzip.orders.domain.model.OrderAction, checked: Boolean)

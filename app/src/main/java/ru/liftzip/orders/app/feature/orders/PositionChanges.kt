@@ -5,6 +5,7 @@ import ru.liftzip.orders.domain.model.ChangeEvent
 import java.math.BigDecimal
 
 private val positionFields = linkedMapOf(
+    "catalogLabel" to "Привязка к каталогу",
     "productNameSnapshot" to "Название",
     "articleSnapshot" to "ZIP-код",
     "temporaryProductUrl" to "Временная ссылка",
@@ -31,7 +32,7 @@ private fun JsonObject.displayValue(key: String): String {
 }
 
 internal fun ChangeEvent.positionChanges(): String {
-    if (changeType != "UPDATED") return ""
+    if (changeType != "UPDATED" && changeType != "PRODUCT_RELINKED") return ""
     val old = snapshots(beforeJson).associateBy { it["id"] }
     return snapshots(afterJson).mapNotNull { line ->
         val previous = old[line["id"] ?: return@mapNotNull null] ?: return@mapNotNull null
@@ -39,6 +40,9 @@ internal fun ChangeEvent.positionChanges(): String {
             val from = previous.displayValue(key)
             val to = line.displayValue(key)
             if (from == to) null else "$label  $from → $to"
+        }
+        if (changeType == "PRODUCT_RELINKED" && changes.isEmpty()) {
+            return@mapNotNull "Привязка к каталогу  ${previous.displayValue("productId")} → ${line.displayValue("productId")}"
         }
         if (changes.isEmpty()) null else
             (listOf(line.displayValue("productNameSnapshot")) + changes).joinToString("\n")

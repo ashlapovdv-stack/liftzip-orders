@@ -63,6 +63,8 @@ import ru.liftzip.orders.domain.model.OrderSummary
 import ru.liftzip.orders.domain.model.OrdersFilter
 import ru.liftzip.orders.domain.model.PriceEventType
 import ru.liftzip.orders.domain.model.PriceRecordView
+import ru.liftzip.orders.domain.model.PositionEdit
+import ru.liftzip.orders.domain.model.PositionText
 import ru.liftzip.orders.domain.model.Product
 import ru.liftzip.orders.domain.model.ProductPriceHistory
 import ru.liftzip.orders.domain.model.ReceiptPosition
@@ -482,6 +484,67 @@ class RoomOrdersRepository(
         }
     }
 
+    override suspend fun catalogProduct(id: UUID): Product = withContext(Dispatchers.IO) {
+        dao.getProduct(id.toString())?.toDomain() ?: throw DomainValidationException("Товар не найден")
+    }
+
+    override suspend fun editPosition(orderId: UUID, lineId: UUID, expectedProductId: UUID, edit: PositionEdit) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val order = dao.getOrder(orderId.toString()) ?: throw DomainValidationException("Заказ не найден")
+                val group = dao.getGroup(order.groupId) ?: throw DomainValidationException("Группа не найдена")
+                val old = dao.getOrderLine(lineId.toString()) ?: throw DomainValidationException("Позиция не найдена")
+                if (!order.toDomain().isFormed(GroupState.valueOf(group.state)) ||
+                    old.orderId != order.id || old.productId != expectedProductId.toString()
+                ) throw DomainValidationException("Позиция изменилась. Откройте заказ снова")
+                val changed = when (edit) {
+                    is PositionEdit.Correct -> {
+                        val before = PositionText(old.productNameSnapshot, old.articleSnapshot.orEmpty(),
+                            old.temporaryProductUrl.orEmpty(), old.productUrl.orEmpty())
+                        if (before != edit.expected) throw DomainValidationException("Позиция уже изменена")
+                        val next = edit.replacement
+                        if (next.name.isBlank()) throw DomainValidationException("Укажите название")
+                        old.copy(
+                            productNameSnapshot = if (next.name == before.name) old.productNameSnapshot else next.name.trim(),
+                            articleSnapshot = if (next.article == before.article) old.articleSnapshot else next.article.trim().ifEmpty { null },
+                            temporaryProductUrl = if (next.temporaryUrl == before.temporaryUrl) old.temporaryProductUrl else next.temporaryUrl.ifBlank { null },
+                            productUrl = if (next.url == before.url) old.productUrl else next.url.ifBlank { null },
+                        )
+                    }
+                    is PositionEdit.ConfirmRelink -> old.copy(productId = edit.targetId.toString())
+                }
+                if (old == changed) return@withTransaction
+                val now = Instant.now().epoch()
+                val updated = changed.copy(updatedAt = now, revision = old.revision + 1)
+                val relink = old.productId != updated.productId
+                suspend fun snapshot(line: OrderLineEntity): String {
+                    val fields = Json.encodeToJsonElement(OrderLineEntity.serializer(), line) as JsonObject
+                    val entry = if (!relink) fields else {
+                        val product = dao.getProduct(line.productId) ?: throw DomainValidationException("Товар не найден")
+                        val label = listOfNotNull(product.name, product.article).joinToString(" · ")
+                        JsonObject(fields + ("catalogLabel" to JsonPrimitive(label)))
+                    }
+                    return JsonObject(mapOf("lines" to kotlinx.serialization.json.JsonArray(listOf(entry)))).toString()
+                }
+                val beforeJson = snapshot(old)
+                val afterJson = snapshot(updated)
+                dao.updateLine(updated)
+                if (relink) {
+                    for (type in listOf(PriceEventType.SALE, PriceEventType.PURCHASE)) {
+                        val record = dao.getPriceRecord(old.id, type.name) ?: continue
+                        dao.updatePriceRecord(record.copy(productId = updated.productId,
+                            updatedAt = now, revision = record.revision + 1))
+                    }
+                }
+                dao.updateOrder(order.copy(updatedAt = now, revision = order.revision + 1))
+                dao.insertChangeEvent(ChangeEventEntity(id = UUID.randomUUID().toString(),
+                    entityType = "ORDER", entityId = order.id,
+                    changeType = if (relink) "PRODUCT_RELINKED" else "UPDATED",
+                    eventAt = now, localUser = "local", beforeJson = beforeJson, afterJson = afterJson))
+            }
+        }
+    }
+
     override suspend fun saveOrder(command: SaveOrderCommand): UUID = withContext(Dispatchers.IO) {
         database.withTransaction {
             dao.getOrderCommand(command.commandId.toString())?.let { return@withTransaction it.orderId.uuid() }
@@ -494,7 +557,8 @@ class RoomOrdersRepository(
             } else {
                 dao.getGroup(existing.groupId) ?: throw DomainValidationException("Группа заказа не найдена")
             }
-            if (existing != null && existing.toDomain().isFormed(GroupState.valueOf(group.state))) {
+            val formed = existing?.toDomain()?.isFormed(GroupState.valueOf(group.state)) == true
+            if (existing != null && formed) {
                 validateFormedOrderEdit(existing, command, GroupState.valueOf(group.state))
             }
             val orderId = existing?.id ?: (command.creationId ?: UUID.randomUUID()).toString()
@@ -520,8 +584,14 @@ class RoomOrdersRepository(
             val oldLines = if (existing == null) emptyList() else dao.getOrderLines(orderId)
             val oldCosts = if (existing == null) emptyList() else dao.getOrderCosts(orderId)
             val resolvedLines = command.lines.map { draft ->
-                val product = resolveProduct(draft, now)
                 val old = draft.id?.let { id -> oldLines.firstOrNull { it.id == id.toString() } }
+                if (formed && old != null) {
+                    // Closed position data is owned by editPosition and receipt operations.
+                    val sale = draft.saleUnitPrice?.let { Money.fromRubles(it).minorUnits }
+                    return@map if (sale == old.saleUnitPriceMinor) old else old.copy(
+                        saleUnitPriceMinor = sale, revision = old.revision + 1, updatedAt = now.epoch())
+                }
+                val product = resolveProduct(draft, now)
                 val receipt = ReceiptProgress(draft.quantity).let { initial ->
                     val previous = old?.toDomain()?.receipt ?: return@let initial
                     if (previous.received == null && previous.complete) initial.receivedAll()
@@ -550,6 +620,15 @@ class RoomOrdersRepository(
             dao.deleteOrderCosts(orderId)
             dao.deleteRemovedLines(orderId, resolvedLines.map { it.id })
             resolvedLines.forEach { line ->
+                if (formed) {
+                    if (line !in oldLines) {
+                        dao.updateLine(line)
+                        if (line.saleUnitPriceMinor != null && line.quantity != null)
+                            upsertPriceRecord(order, line, PriceEventType.SALE, now)
+                        else dao.deletePriceRecord(line.id, PriceEventType.SALE.name)
+                    }
+                    return@forEach
+                }
                 if (oldLines.any { it.id == line.id }) dao.updateLine(line) else dao.insertLine(line)
                 dao.deleteLineImages(line.id)
                 command.lines[resolvedLines.indexOf(line)].images.forEachIndexed { position, bytes ->
@@ -815,14 +894,15 @@ class RoomOrdersRepository(
         val newLines = command.lines.sortedBy { it.id.toString() }
         val sameLines = newLines.isNotEmpty() && newLines.all { new ->
             val old = oldLines.firstOrNull { it.id == new.id?.toString() } ?: return@all false
-            val correction = new.id?.let { it in command.correctedLineIds } == true
             val sameProduct = old.productId == new.productId?.toString() &&
                 old.productNameSnapshot == new.productName.trim() &&
                 old.articleSnapshot == new.article?.trim()?.ifEmpty { null }
             val sameQuantity = old.quantity?.decimal()?.let { previous ->
                 new.quantity?.compareTo(previous) == 0
             } ?: (new.quantity == null)
-            (correction || sameProduct) && sameQuantity &&
+            sameProduct && sameQuantity &&
+                old.productUrl.orEmpty() == new.productUrl.orEmpty() &&
+                old.temporaryProductUrl.orEmpty() == new.temporaryProductUrl.orEmpty() &&
                 (canEditSalePrice || old.saleUnitPriceMinor == new.saleUnitPrice?.let { Money.fromRubles(it).minorUnits })
         }
         if (existing.date != command.date.toString() || existing.counterparty != command.counterparty.trim() ||
